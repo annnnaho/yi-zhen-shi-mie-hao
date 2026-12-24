@@ -2,22 +2,45 @@
 <html lang="zh-Hant-HK">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>一陣食咩好</title>
-<meta name="description" content="香港版餐廳隨機揀：定位／地區／港鐵站，Google Maps 做底，OpenRice、Threads／IG 食評自己揀要唔要。">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fbf7f2">
+<title>一陣食咩好 · 香港餐廳隨機揀</title>
+<meta name="description" content="香港版餐廳隨機揀：即時 GPS 定位／地區／港鐵站，抽出附近開緊嘅真實餐廳、評分、步行時間同食評連結。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<div class="page-shell">
 <main class="card">
-  <h1>🍜 一陣食咩好</h1>
-  <p class="intro">唔知食乜好？揀好條件，用 Google Maps 餐廳做底幫你搵；OpenRice 食評、圖片、Threads／IG 食評係加料，喺「完整模式」嗰度自己揀要唔要，唔要就快啲有結果。出 1、2、3 定 5 間都係自己揀。</p>
-  <p class="note" id="apiNote"></p>
+  <header class="hero-header">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="34" height="34" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12.5 9.5C12.5 7.8 14 7.3 14 5.5" stroke="#FFF8F3" stroke-width="2.1" stroke-linecap="round"/>
+        <path d="M18 8.5C18 6.8 19.5 6.3 19.5 4.5" stroke="#FFF8F3" stroke-width="2.1" stroke-linecap="round"/>
+        <path d="M23.5 9.5C23.5 7.8 25 7.3 25 5.5" stroke="#FFF8F3" stroke-width="2.1" stroke-linecap="round"/>
+        <path d="M6.5 16.5H29.5C29.5 23.1 24.4 28 18 28C11.6 28 6.5 23.1 6.5 16.5Z" fill="#FFF8F3"/>
+        <path d="M13 28.5H23" stroke="#FFF8F3" stroke-width="2.4" stroke-linecap="round"/>
+        <path d="M11 13.5L26 11.2" stroke="#FFD6BA" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <h1>一陣食咩好</h1>
+    <p class="intro">唔知食乜好？揀好地點同口味，即刻幫你喺附近抽出開緊、行幾分鐘就到嘅真實香港餐廳，唔啱心水仲可以一撳再抽。</p>
+    <p class="note" id="apiNote"></p>
+  </header>
 
-  <section>
-    <div class="row between"><h2>搜尋地點</h2><span class="hint" id="locHint">用手機即時 GPS 搜尋（唔使 API key）</span></div>
-    <div class="pills">
-      <button type="button" class="pill active" id="modeGeo">📍 目前定位</button>
-      <button type="button" class="pill" id="modeArea">🚇 地區／港鐵站</button>
+  <section class="panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>
+        搜尋地點
+      </h2>
+      <span class="hint" id="locHint">用手機即時 GPS 搜尋（唔使 API key）</span>
+    </div>
+    <div class="segmented" role="tablist" aria-label="地點模式">
+      <button type="button" class="pill seg-btn active" id="modeGeo">📍 目前定位</button>
+      <button type="button" class="pill seg-btn" id="modeArea">🚇 地區／港鐵站</button>
     </div>
     <div id="geoBox" class="geo-box">
       <div id="inAppWarn" class="warn-box" hidden></div>
@@ -38,75 +61,139 @@
     </div>
   </section>
 
-  <section>
-    <div class="row between"><h2>步行距離</h2><span class="hint" id="radiusHint">搜尋半徑 1 公里</span></div>
+  <section class="panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="13.5" cy="4.5" r="1.8"/><path d="M10.5 21l1.8-6.2 2.7 2.2v4M8.5 13l2.2-4.2 3.3 1.4 2.5 2.3"/></svg>
+        步行距離
+      </h2>
+      <span class="hint" id="radiusHint">搜尋半徑 1 公里</span>
+    </div>
     <div class="pills" id="radiusPills"></div>
   </section>
 
-  <section>
-    <div class="row between"><h2>想食咩菜式？</h2>
-      <span><button type="button" class="linkbtn" id="cuisineClear" hidden>🗑 清除</button>
-      <button type="button" class="linkbtn" data-edit="cuisine">✎ 編輯標籤</button></span>
+  <section class="panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a7 7 0 0 1-14 0Zm2-4 12-2M9 19h6"/></svg>
+        想食咩菜式？
+      </h2>
+      <span class="sec-tools">
+        <button type="button" class="linkbtn" id="cuisineClear" hidden>清除</button>
+        <button type="button" class="linkbtn" data-edit="cuisine">✎ 編輯標籤</button>
+      </span>
     </div>
     <div class="pills" id="cuisinePills"></div>
     <div class="editor" id="cuisineEditor" hidden></div>
   </section>
 
-  <section>
-    <div class="row between"><h2>唔想食咩？</h2>
-      <span><button type="button" class="linkbtn" id="excludeClear" hidden>🗑 清除</button>
-      <button type="button" class="linkbtn" data-edit="exclude">✎ 編輯標籤</button></span>
+  <section class="panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6.2 6.2l11.6 11.6"/></svg>
+        唔想食咩？
+      </h2>
+      <span class="sec-tools">
+        <button type="button" class="linkbtn" id="excludeClear" hidden>清除</button>
+        <button type="button" class="linkbtn" data-edit="exclude">✎ 編輯標籤</button>
+      </span>
     </div>
     <div class="pills" id="excludePills"></div>
     <div class="editor" id="excludeEditor" hidden></div>
-    <div class="row gap">
+    <div class="row gap add-row">
       <input id="customExclude" type="text" placeholder="新增唔想食嘅關鍵字（如：芫荽）">
-      <button type="button" class="ghost" id="addExclude">加入</button>
+      <button type="button" class="ghost add-btn" id="addExclude">加入</button>
     </div>
   </section>
 
-  <section class="grid2">
-    <div><h2>用餐人數</h2><div class="pills" id="peoplePills"></div></div>
-    <div><h2>人均預算</h2><div class="pills" id="budgetPills"></div></div>
-    <div><h2>評分下限</h2><div class="pills" id="ratingPills"></div></div>
-    <div><h2>營業狀態</h2><div class="pills"><button type="button" class="pill active" id="openNow">只睇開緊嘅</button></div></div>
+  <section class="panel grid2">
+    <div class="sub-group">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.5" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 11a2.5 2.5 0 1 0 0-5M20.5 19a4.5 4.5 0 0 0-3.5-4.4"/></svg>
+        用餐人數
+      </h2>
+      <div class="pills" id="peoplePills"></div>
+    </div>
+    <div class="sub-group">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="2.5"/><circle cx="12" cy="12" r="2.5"/></svg>
+        人均預算
+      </h2>
+      <div class="pills" id="budgetPills"></div>
+    </div>
+    <div class="sub-group">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.9L12 16.9 6.8 19.7l1-5.9-4.3-4.1 5.9-.9L12 3.5Z"/></svg>
+        評分下限
+      </h2>
+      <div class="pills" id="ratingPills"></div>
+    </div>
+    <div class="sub-group">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3.2 2"/></svg>
+        營業狀態
+      </h2>
+      <div class="pills"><button type="button" class="pill active" id="openNow">只睇開緊嘅</button></div>
+    </div>
   </section>
 
-  <section>
-    <h2>出幾多間？</h2>
+  <section class="panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="9" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="9" cy="15" r="1.2" fill="currentColor" stroke="none"/><circle cx="15" cy="15" r="1.2" fill="currentColor" stroke="none"/></svg>
+        出幾多間？
+      </h2>
+      <span class="hint" id="countHint"></span>
+    </div>
     <div class="pills" id="countPills"></div>
-    <p class="hint" id="countHint"></p>
   </section>
 
-  <section>
-    <h2>完整模式加料</h2>
-    <div class="pills">
-      <button type="button" class="pill" id="modeFull">🍽 完整模式</button>
-      <button type="button" class="pill active" id="modeFast">⚡ 快速模式</button>
+  <section class="panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 4.6L19 9.5l-5.1 1.9L12 16l-1.9-4.6L5 9.5l5.1-1.9L12 3Z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z"/></svg>
+        完整模式加料
+      </h2>
+      <div class="mode-mini">
+        <button type="button" class="pill" id="modeFull">🍽 完整模式</button>
+        <button type="button" class="pill active" id="modeFast">⚡ 快速模式</button>
+      </div>
     </div>
     <div class="toggles">
-      <button type="button" class="toggle" id="tglImages">🖼 餐廳圖片：<b>唔要</b></button>
-      <button type="button" class="toggle" id="tglOpenRice">🍚 OpenRice 食評：<b>唔要</b></button>
-      <button type="button" class="toggle" id="tglSocial">🧵 Threads／IG 食評：<b>唔要</b></button>
+      <button type="button" class="toggle" id="tglImages"><span class="tgl-label">🖼 餐廳圖片</span><b>唔要</b></button>
+      <button type="button" class="toggle" id="tglOpenRice"><span class="tgl-label">🍚 OpenRice 食評</span><b>唔要</b></button>
+      <button type="button" class="toggle" id="tglSocial"><span class="tgl-label">🧵 Threads／IG 食評</span><b>唔要</b></button>
     </div>
-    <p class="hint" id="modeHint"></p>
+    <p class="hint mode-hint" id="modeHint"></p>
   </section>
 
-  <button type="button" id="searchBtn" class="primary">📍 幫我搵餐廳</button>
-  <p class="hint center" id="searchHint"></p>
+  <div class="cta-wrap">
+    <button type="button" id="searchBtn" class="primary">
+      <svg class="cta-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/></svg>
+      幫我搵餐廳
+    </button>
+    <p class="hint center search-hint" id="searchHint"></p>
+  </div>
 
-  <section id="results" aria-live="polite"></section>
+  <section id="results" class="results-section" aria-live="polite"></section>
 
-  <section>
-    <div class="row between"><h2>最近搵過</h2><button type="button" class="linkbtn" id="clearRecent" hidden>🗑 清除</button></div>
+  <section class="panel recent-panel">
+    <div class="sec-head">
+      <h2>
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.5"/><path d="M4 4.5v4h4M12 8v4.5l3 1.5"/></svg>
+        最近搵過
+      </h2>
+      <button type="button" class="linkbtn" id="clearRecent" hidden>清除紀錄</button>
+    </div>
     <div class="pills" id="recentPills"><span class="hint">未有紀錄</span></div>
   </section>
 
   <footer>
-    <p>餐廳資料來源：Google Maps（做底）。OpenRice、Threads、IG 只係食評參考連結，唔係官方合作。</p>
-    <p>GPS 定位直接用瀏覽器原生定位，完全唔使 API key、亦唔會上傳你嘅位置。冇 Google Places API key 嗰陣會用你嘅 GPS 座標／地區直接開 Google Maps／OpenRice／Threads／IG 搜尋；要喺頁內直接出餐廳名、評分同相先需要另外加 key（見 README）。</p>
+    <p>餐廳資料來源：Google Maps。OpenRice、Threads、IG 為食評參考連結，非官方合作。</p>
+    <p>GPS 定位使用瀏覽器原生定位，只用於即時查詢附近餐廳，唔會儲存在伺服器或外洩。</p>
   </footer>
 </main>
+</div>
 <script src="config.js"></script>
 <script src="app.js"></script>
 </body>
