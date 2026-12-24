@@ -501,10 +501,14 @@ function syncToggles() {
     $(id).querySelector("b").textContent = state[k] ? "要" : "唔要";
     store.set(k, state[k]);
   });
-  const on = [state.images && "圖片", state.openrice && "OpenRice 食評", state.social && "Threads／IG 食評"].filter(Boolean);
+  const pairs = [[state.images, "餐廳圖片"], [state.openrice, "OpenRice 食評"], [state.social, "Threads／IG 食評"]];
+  const on = pairs.filter(([v]) => v).map(([, l]) => l);
+  const off = pairs.filter(([v]) => !v).map(([, l]) => l);
   $("modeFull").classList.toggle("active", on.length === 3);
   $("modeFast").classList.toggle("active", on.length === 0);
-  $("modeHint").textContent = on.length ? "會查：" + on.join("、") + "；唔查嘅唔會拖慢你。" : "⚡ 快速模式：淨係用 Google Maps 做底，最快有結果。";
+  $("modeHint").textContent = on.length === 0
+    ? "⚡ 快速模式：淨係用 Google Maps（圖片、OpenRice、Threads／IG 全部跳過唔請求，最快有結果）。"
+    : "會查：" + on.join("、") + (off.length ? "；已關閉（跳過唔請求）：" + off.join("、") : "（全部加料已開啟）") + "。";
   refreshHints();
   if (typeof lastSearch !== "undefined" && lastSearch) renderLiveResults();
 }
@@ -580,9 +584,13 @@ function buildLinks(opts) {
   } else {
     links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(mapQuery), true]);
   }
-  const socialTarget = restaurantName || queryText(textArea || "香港");
+  const cleanRestName = restaurantName
+    ? restaurantName.replace(/\s*[\(（][^)）]{1,24}[\)）]\s*$/g, "").trim() || restaurantName : "";
+  const openRiceTarget = restaurantName
+    ? [cleanRestName, textArea].filter(Boolean).join(" ")
+    : queryText(textArea || "香港");
   if (state.openrice) {
-    links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(socialTarget), true]);
+    links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(openRiceTarget), true]);
   }
   if (state.social) {
     const keyword = restaurantName || [textArea || "香港", [...state.cuisine].filter(c => c !== "乜都得")[0] || "餐廳"].filter(Boolean).join(" ");
@@ -783,7 +791,7 @@ async function fetchPlacesDirect(lat, lng, placeName) {
 }
 
 const socialCache = new Map(); // key -> payload
-const socialExpanded = new Set(); // keys explicitly opened in fast mode
+const socialInFlight = new Map(); // key -> Promise
 
 function socialKey(p) {
   return `${(p.name || "").trim().toLowerCase()}|${(p.areaLabel || "").trim().toLowerCase()}`;
@@ -820,22 +828,24 @@ function localSocialFallback(name, area) {
   };
 }
 
-async function fetchSocialForPlace(p) {
+function fetchSocialForPlace(p) {
   const key = socialKey(p);
-  if (socialCache.has(key)) return socialCache.get(key);
-  let data;
-  try {
-    const resp = await fetch("/api/social/search", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: p.name, area: p.areaLabel || "" })
-    });
-    data = resp.ok ? await resp.json() : localSocialFallback(p.name, p.areaLabel || "");
-  } catch {
-    data = localSocialFallback(p.name, p.areaLabel || "");
-  }
-  socialCache.set(key, data);
-  return data;
+  if (socialCache.has(key)) return Promise.resolve(socialCache.get(key));
+  if (socialInFlight.has(key)) return socialInFlight.get(key);
+  const prom = fetch("/api/social/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: p.name, area: p.areaLabel || "" })
+  })
+    .then(resp => resp.ok ? resp.json() : localSocialFallback(p.name, p.areaLabel || ""))
+    .catch(() => localSocialFallback(p.name, p.areaLabel || ""))
+    .then(data => {
+      socialCache.set(key, data);
+      return data;
+    })
+    .finally(() => { socialInFlight.delete(key); });
+  socialInFlight.set(key, prom);
+  return prom;
 }
 
 function socialPanelContentHTML(data) {
@@ -880,6 +890,7 @@ function socialPanelContentHTML(data) {
 }
 
 function hydrateSocialPanels(container) {
+  if (!state.social) return; // Truly skip all /api/social/search requests when toggle is OFF
   container.querySelectorAll(".social-panel[data-social-key]").forEach(panel => {
     const name = panel.dataset.socialName || "";
     const area = panel.dataset.socialArea || "";
@@ -915,7 +926,7 @@ function pickCardHTML(p, isHero, isClosest) {
   const addrLine = [p.address, p.todayHours].filter(Boolean).map(esc).join(" · ");
 
   const sKey = socialKey(p);
-  const showSocialPanel = state.social || socialExpanded.has(sKey);
+  const showSocialPanel = Boolean(state.social);
   const prevSocial = state.social;
   // Avoid duplicating bare Threads/IG links when the dedicated Threads/IG panel is displayed
   if (showSocialPanel) state.social = false;
@@ -928,11 +939,7 @@ function pickCardHTML(p, isHero, isClosest) {
   }).map(([t, u, blank]) => `<a href="${esc(u)}"${blank ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`).join("");
   state.social = prevSocial;
 
-  const triggerBtn = !showSocialPanel
-    ? `<button type="button" class="social-trigger" data-social-open="${esc(sKey)}" data-social-name="${esc(p.name)}" data-social-area="${esc(p.areaLabel || "")}">🧵 查 Threads／IG 食評</button>`
-    : "";
-
-  const cachedSocial = socialCache.get(sKey);
+  const cachedSocial = showSocialPanel ? socialCache.get(sKey) : null;
   const socialPanelHTML = showSocialPanel
     ? `<div class="social-panel" data-social-key="${esc(sKey)}" data-social-name="${esc(p.name)}" data-social-area="${esc(p.areaLabel || "")}">` +
         (cachedSocial
@@ -947,7 +954,7 @@ function pickCardHTML(p, isHero, isClosest) {
     `<div class="pick-meta">${baseMeta ? `<span>${baseMeta}</span>` : ""}${ratingChip}${priceChip}</div>` +
     `<p class="pick-reason">${esc(buildReason(p, isClosest))}</p>` +
     (addrLine ? `<p class="pick-addr">${addrLine}</p>` : "") +
-    `<div class="links">${links}${triggerBtn}</div>` +
+    `<div class="links">${links}</div>` +
     socialPanelHTML +
   `</article>`;
 }
@@ -981,6 +988,10 @@ function renderLiveResults() {
     `${openCount === shownList.length ? "而家開緊、" : ""}步行範圍內嘅餐廳，${state.people === "1 人獨食" ? "一個人去食都方便" : state.people + "食都啱"}。` +
     (!hasAnyPrice ? "價錢方面今次未有可靠價位資料，所以冇估人均消費。" : "");
 
+  const photoReloadNote = state.images && !meta.withPhotos
+    ? '<p class="result-banner">🖼 已開啟「餐廳圖片」— 上次搜尋為咗慳流量冇預載相片，撳「重新搜尋」即會載入實景相片。</p>'
+    : "";
+
   const rerollLabel = allPlaces.length > 1
     ? `🎲 唔啱心水，再抽一間（${heroIdx + 1}/${allPlaces.length}）`
     : "🎲 再搵其他餐廳";
@@ -989,6 +1000,7 @@ function renderLiveResults() {
     `<div class="res-head"><h2>就食呢間啦</h2><span class="res-time">${esc(meta.timeText)}</span></div>` +
     `<p class="res-sub">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 搵到 ${allPlaces.length} 間</p>` +
     `<div class="summary-note">${esc(summaryText)}</div>` +
+    photoReloadNote +
     pickCardHTML(hero, true, hero.distMeters === minDist) +
     `<div class="pick-actions">` +
       `<button type="button" class="pick-reroll" id="rerollBtn">${esc(rerollLabel)}</button>` +
@@ -1014,12 +1026,6 @@ function renderLiveResults() {
   $("researchBtn").onclick = () => $("searchBtn").click();
   box.querySelectorAll("[data-sort]").forEach(btn => {
     btn.onclick = () => { lastSearch.sort = btn.dataset.sort; renderLiveResults(); };
-  });
-  box.querySelectorAll("[data-social-open]").forEach(btn => {
-    btn.onclick = () => {
-      socialExpanded.add(btn.dataset.socialOpen);
-      renderLiveResults();
-    };
   });
   hydrateSocialPanels(box);
 }
@@ -1106,7 +1112,7 @@ $("searchBtn").onclick = async () => {
             allPlaces: ordered,
             heroIdx: 0,
             sort: "best",
-            meta: { isGeo, label, textArea, timeText: formatHKTime(new Date()) }
+            meta: { isGeo, label, textArea, timeText: formatHKTime(new Date()), withPhotos: state.images }
           };
           renderLiveResults();
         }
