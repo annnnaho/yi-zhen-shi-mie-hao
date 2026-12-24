@@ -525,10 +525,13 @@ let backendPlacesEnabled = false;
 let lastSearch = null; // { allPlaces, displayPlaces, heroIdx, sort, meta }
 
 function updateApiNote() {
+  const el = $("apiNote");
   if (backendPlacesEnabled || API_KEY) {
-    $("apiNote").textContent = "✅ 已接通即時餐廳資料＋免登入 GPS 定位：揀好條件撳「幫我搵餐廳」就會直接抽出附近真實餐廳、步行時間、營業狀態同評分！";
+    el.className = "note live";
+    el.textContent = "✅ 已接通即時餐廳資料＋免登入 GPS 定位：揀好條件撳「幫我搵餐廳」即抽出附近真實餐廳、評分同營業時間！";
   } else {
-    $("apiNote").textContent = "✅ 免 API key 模式：GPS 定位完全免費、有連結就用到！撳掣會帶住你嘅即時 GPS 座標同篩選條件開 Google Maps／OpenRice／Threads／IG 搜尋。";
+    el.className = "note";
+    el.textContent = "✅ 免 API key 模式：GPS 定位完全免費、有連結就用到！撳掣會帶住你嘅即時 GPS 座標同篩選條件開 Google Maps／OpenRice／Threads／IG 搜尋。";
   }
 }
 updateApiNote();
@@ -787,14 +790,15 @@ function pickCardHTML(p, isHero, isClosest) {
     ? (p.photoName ? `/api/places/photo?name=${enc(p.photoName)}` : (p.directPhotoUrl || ""))
     : "";
   const img = photoSrc ? `<img class="pick-photo" src="${esc(photoSrc)}" alt="${esc(p.name)} 圖片" loading="lazy">` : "";
-  const metaParts = [
+  const baseMeta = [
     p.category,
     p.areaLabel,
     p.distMeters != null ? formatDist(p.distMeters) : "",
-    p.walkMins != null ? `步行約 ${p.walkMins} 分鐘` : "",
-    p.rating ? `⭐ ${p.rating}${p.reviews ? " (" + p.reviews + ")" : ""}` : "",
-    p.price
+    p.walkMins != null ? `步行約 ${p.walkMins} 分鐘` : ""
   ].filter(Boolean).map(esc).join(" · ");
+  const ratingChip = p.rating
+    ? `<span class="rating-chip">★ ${esc(p.rating)}${p.reviews ? " (" + esc(p.reviews.toLocaleString("en-US")) + ")" : ""}</span>` : "";
+  const priceChip = p.price ? `<span class="price-chip">${esc(p.price)}</span>` : "";
   const addrLine = [p.address, p.todayHours].filter(Boolean).map(esc).join(" · ");
   const links = buildLinks({
     restaurantName: p.name,
@@ -806,7 +810,7 @@ function pickCardHTML(p, isHero, isClosest) {
   return `<article class="pick-card${isHero ? " hero" : ""}">` +
     img +
     `<div class="pick-top"><h3 class="pick-name">${esc(p.name)}</h3>${statusPill}</div>` +
-    `<div class="pick-meta">${metaParts}</div>` +
+    `<div class="pick-meta">${baseMeta ? `<span>${baseMeta}</span>` : ""}${ratingChip}${priceChip}</div>` +
     `<p class="pick-reason">${esc(buildReason(p, isClosest))}</p>` +
     (addrLine ? `<p class="pick-addr">${addrLine}</p>` : "") +
     `<div class="links">${links}</div>` +
@@ -846,7 +850,7 @@ function renderLiveResults() {
     ? `🎲 唔啱心水，再抽一間（${heroIdx + 1}/${allPlaces.length}）`
     : "🎲 再搵其他餐廳";
 
-  box.innerHTML =
+  box.innerHTML = `<div class="results-fade">` +
     `<div class="res-head"><h2>就食呢間啦</h2><span class="res-time">${esc(meta.timeText)}</span></div>` +
     `<p class="res-sub">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 搵到 ${allPlaces.length} 間</p>` +
     `<div class="summary-note">${esc(summaryText)}</div>` +
@@ -863,7 +867,8 @@ function renderLiveResults() {
         `<button type="button" class="pill${sort === "rating" ? " active" : ""}" data-sort="rating">最高分</button>` +
       `</div>` +
     `</div>` +
-    shownList.map(p => pickCardHTML(p, false, p.distMeters === minDist)).join("");
+    shownList.map(p => pickCardHTML(p, false, p.distMeters === minDist)).join("") +
+    `</div>`;
 
   $("rerollBtn").onclick = () => {
     if (allPlaces.length <= 1) { $("searchBtn").click(); return; }
@@ -921,7 +926,7 @@ $("clearRecent").onclick = () => { if (confirm("真係清除全部最近搵過�
 
 $("searchBtn").onclick = async () => {
   const box = $("results");
-  box.innerHTML = '<p class="hint center">🍜 搵緊附近真實餐廳…</p>';
+  box.innerHTML = '<div class="loading-box">🍜 搵緊附近真實餐廳…</div>';
   try {
     let lat, lng, label, textArea, banner;
     const radiusLabel = state.radius >= 1000 ? (state.radius / 1000) + " 公里" : state.radius + " 米";

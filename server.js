@@ -23,7 +23,7 @@ const VALID_PRICE_LEVELS = new Set([
   "PRICE_LEVEL_VERY_EXPENSIVE"
 ]);
 
-const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="#14202e"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="36">🍜</text></svg>`;
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#d94e28"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="36">🍜</text></svg>`;
 
 const PUBLIC_FILES = new Map([
   ["/", { file: "index.html", type: "text/html; charset=utf-8" }],
