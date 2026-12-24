@@ -506,6 +506,7 @@ function syncToggles() {
   $("modeFast").classList.toggle("active", on.length === 0);
   $("modeHint").textContent = on.length ? "會查：" + on.join("、") + "；唔查嘅唔會拖慢你。" : "⚡ 快速模式：淨係用 Google Maps 做底，最快有結果。";
   refreshHints();
+  if (typeof lastSearch !== "undefined" && lastSearch) renderLiveResults();
 }
 $("tglImages").onclick = () => { state.images = !state.images; syncToggles(); };
 $("tglOpenRice").onclick = () => { state.openrice = !state.openrice; syncToggles(); };
@@ -781,6 +782,118 @@ async function fetchPlacesDirect(lat, lng, placeName) {
   }));
 }
 
+const socialCache = new Map(); // key -> payload
+const socialExpanded = new Set(); // keys explicitly opened in fast mode
+
+function socialKey(p) {
+  return `${(p.name || "").trim().toLowerCase()}|${(p.areaLabel || "").trim().toLowerCase()}`;
+}
+
+function localSocialFallback(name, area) {
+  const cleanName = String(name || "").replace(/\s*[\(（][^)）]{1,24}[\)）]\s*$/g, "").trim() || String(name || "").trim();
+  const fullQuery = [cleanName, area].filter(Boolean).join(" ").trim();
+  return {
+    query: fullQuery,
+    mode: "platform_restricted",
+    statusLabel: "需登入／平台未開公開搜尋 API",
+    summary: "Threads 同 Instagram 限制未登入自動抓取 Posts／Reels，為免假造貼文或「推薦／伏」標籤，未有顯示模擬結果；可直接撳下面按鈕睇真實貼文或透過公開索引搜尋。",
+    sentimentSummary: null,
+    threads: {
+      status: "login_required",
+      statusLabel: "Threads 需登入／未開公開搜尋",
+      items: [],
+      links: {
+        searchUrl: `https://www.threads.net/search?q=${enc(fullQuery + " 食評")}`,
+        warnUrl: `https://www.threads.net/search?q=${enc(cleanName + " 伏")}`,
+        publicIndexUrl: `https://www.google.com/search?q=${enc(`(site:threads.net OR site:threads.com) "${cleanName}" ${area || ""}`.trim())}`
+      }
+    },
+    instagram: {
+      status: "login_required",
+      statusLabel: "IG 需登入／未開公開搜尋",
+      items: [],
+      links: {
+        searchUrl: `https://www.instagram.com/explore/search/keyword/?q=${enc(fullQuery)}`,
+        postsReelsIndexUrl: `https://www.google.com/search?q=${enc(`(site:instagram.com/p OR site:instagram.com/reel) "${cleanName}" ${area || ""}`.trim())}`
+      }
+    }
+  };
+}
+
+async function fetchSocialForPlace(p) {
+  const key = socialKey(p);
+  if (socialCache.has(key)) return socialCache.get(key);
+  let data;
+  try {
+    const resp = await fetch("/api/social/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: p.name, area: p.areaLabel || "" })
+    });
+    data = resp.ok ? await resp.json() : localSocialFallback(p.name, p.areaLabel || "");
+  } catch {
+    data = localSocialFallback(p.name, p.areaLabel || "");
+  }
+  socialCache.set(key, data);
+  return data;
+}
+
+function socialPanelContentHTML(data) {
+  const chipClass = data.mode === "found" ? "found" : data.mode === "not_found" ? "empty" : "restricted";
+  const sentChip = data.sentimentSummary
+    ? `<span class="social-chip ${esc(data.sentimentSummary.tag)}">${esc(data.sentimentSummary.label)}</span>` : "";
+  const items = [...((data.threads && data.threads.items) || []), ...((data.instagram && data.instagram.items) || [])];
+  const itemsHTML = items.length
+    ? `<div class="social-items">` + items.map(it => {
+        const platLabel = it.platform === "threads"
+          ? `🧵 Threads ${it.handle ? it.handle : ""}`.trim()
+          : `📸 IG ${it.kind || "Post"}`;
+        const sentClass = it.sentiment ? it.sentiment.tag : "neutral";
+        const sentLabel = it.sentiment ? it.sentiment.label : "💬 食評討論";
+        return `<div class="social-item">` +
+          `<div class="social-item-top">` +
+            `<span class="social-plat">${esc(platLabel)}</span>` +
+            `<span class="social-chip ${esc(sentClass)}">${esc(sentLabel)}</span>` +
+          `</div>` +
+          `<a class="social-item-title" href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)} ↗</a>` +
+          (it.snippet ? `<p class="social-item-snip">${esc(it.snippet)}</p>` : "") +
+        `</div>`;
+      }).join("") + `</div>`
+    : "";
+  const thLinks = (data.threads && data.threads.links) || {};
+  const igLinks = (data.instagram && data.instagram.links) || {};
+  const actionLinks = [
+    thLinks.searchUrl && ["🧵 Threads 搵食評", thLinks.searchUrl],
+    thLinks.warnUrl && ["⚠️ Threads 查有冇伏", thLinks.warnUrl],
+    igLinks.searchUrl && ["📸 IG 搵 Posts／Reels", igLinks.searchUrl],
+    igLinks.postsReelsIndexUrl && ["🔎 免登入睇 IG Posts／Reels", igLinks.postsReelsIndexUrl],
+    thLinks.publicIndexUrl && ["🔎 免登入睇 Threads 貼文", thLinks.publicIndexUrl]
+  ].filter(Boolean).map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`).join("");
+
+  return `<div class="social-head">` +
+      `<span class="social-title">🧵 Threads · 📸 IG 食評</span>` +
+      `<span class="social-badges"><span class="social-chip ${chipClass}">${esc(data.statusLabel)}</span>${sentChip}</span>` +
+    `</div>` +
+    `<p class="social-note">${esc(data.summary)}</p>` +
+    itemsHTML +
+    `<div class="social-links">${actionLinks}</div>`;
+}
+
+function hydrateSocialPanels(container) {
+  container.querySelectorAll(".social-panel[data-social-key]").forEach(panel => {
+    const name = panel.dataset.socialName || "";
+    const area = panel.dataset.socialArea || "";
+    const key = panel.dataset.socialKey || "";
+    if (socialCache.has(key)) {
+      panel.innerHTML = socialPanelContentHTML(socialCache.get(key));
+      return;
+    }
+    fetchSocialForPlace({ name, areaLabel: area }).then(data => {
+      if (panel.isConnected) panel.innerHTML = socialPanelContentHTML(data);
+    });
+  });
+}
+
 function pickCardHTML(p, isHero, isClosest) {
   const statusPill = p.openNow === true
     ? '<span class="status-pill open">開緊</span>'
@@ -800,6 +913,12 @@ function pickCardHTML(p, isHero, isClosest) {
     ? `<span class="rating-chip">★ ${esc(p.rating)}${p.reviews ? " (" + esc(p.reviews.toLocaleString("en-US")) + ")" : ""}</span>` : "";
   const priceChip = p.price ? `<span class="price-chip">${esc(p.price)}</span>` : "";
   const addrLine = [p.address, p.todayHours].filter(Boolean).map(esc).join(" · ");
+
+  const sKey = socialKey(p);
+  const showSocialPanel = state.social || socialExpanded.has(sKey);
+  const prevSocial = state.social;
+  // Avoid duplicating bare Threads/IG links when the dedicated Threads/IG panel is displayed
+  if (showSocialPanel) state.social = false;
   const links = buildLinks({
     restaurantName: p.name,
     textArea: p.areaLabel || "",
@@ -807,13 +926,29 @@ function pickCardHTML(p, isHero, isClosest) {
     googleMapsUri: p.googleMapsUri,
     phone: p.phone
   }).map(([t, u, blank]) => `<a href="${esc(u)}"${blank ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`).join("");
+  state.social = prevSocial;
+
+  const triggerBtn = !showSocialPanel
+    ? `<button type="button" class="social-trigger" data-social-open="${esc(sKey)}" data-social-name="${esc(p.name)}" data-social-area="${esc(p.areaLabel || "")}">🧵 查 Threads／IG 食評</button>`
+    : "";
+
+  const cachedSocial = socialCache.get(sKey);
+  const socialPanelHTML = showSocialPanel
+    ? `<div class="social-panel" data-social-key="${esc(sKey)}" data-social-name="${esc(p.name)}" data-social-area="${esc(p.areaLabel || "")}">` +
+        (cachedSocial
+          ? socialPanelContentHTML(cachedSocial)
+          : `<p class="social-note">🔍 查緊「${esc(p.name)}」嘅 Threads 貼文同 IG Posts／Reels…</p>`) +
+      `</div>`
+    : "";
+
   return `<article class="pick-card${isHero ? " hero" : ""}">` +
     img +
     `<div class="pick-top"><h3 class="pick-name">${esc(p.name)}</h3>${statusPill}</div>` +
     `<div class="pick-meta">${baseMeta ? `<span>${baseMeta}</span>` : ""}${ratingChip}${priceChip}</div>` +
     `<p class="pick-reason">${esc(buildReason(p, isClosest))}</p>` +
     (addrLine ? `<p class="pick-addr">${addrLine}</p>` : "") +
-    `<div class="links">${links}</div>` +
+    `<div class="links">${links}${triggerBtn}</div>` +
+    socialPanelHTML +
   `</article>`;
 }
 
@@ -880,6 +1015,13 @@ function renderLiveResults() {
   box.querySelectorAll("[data-sort]").forEach(btn => {
     btn.onclick = () => { lastSearch.sort = btn.dataset.sort; renderLiveResults(); };
   });
+  box.querySelectorAll("[data-social-open]").forEach(btn => {
+    btn.onclick = () => {
+      socialExpanded.add(btn.dataset.socialOpen);
+      renderLiveResults();
+    };
+  });
+  hydrateSocialPanels(box);
 }
 
 function renderLinkFallbackCards(lat, lng, label, textArea, banner, alertMsg) {
