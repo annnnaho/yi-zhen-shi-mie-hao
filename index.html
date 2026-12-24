@@ -14,16 +14,25 @@
   <p class="note" id="apiNote"></p>
 
   <section>
-    <div class="row between"><h2>搜尋地點</h2><span class="hint" id="locHint">用手機即時位置搜尋</span></div>
+    <div class="row between"><h2>搜尋地點</h2><span class="hint" id="locHint">用手機即時 GPS 搜尋（唔使 API key）</span></div>
     <div class="pills">
       <button type="button" class="pill active" id="modeGeo">📍 目前定位</button>
       <button type="button" class="pill" id="modeArea">🚇 地區／港鐵站</button>
     </div>
-    <div id="geoBox">
-      <button type="button" class="ghost" id="getGeo">取得定位</button>
-      <span class="hint" id="geoStatus">撳「幫我搵餐廳」嗰陣先會問定位（GitHub Pages 係 HTTPS，定位用到）</span>
+    <div id="geoBox" class="geo-box">
+      <div id="inAppWarn" class="warn-box" hidden></div>
+      <div class="geo-actions">
+        <button type="button" class="ghost geo-btn" id="getGeo">📍 取得目前定位</button>
+        <a id="geoMapLink" class="ghost geo-map-link" href="#" target="_blank" rel="noopener" hidden>📌 喺地圖睇我位置</a>
+        <button type="button" class="linkbtn" id="toggleGeoHelp">定位唔到？睇指引</button>
+      </div>
+      <p class="hint geo-status" id="geoStatus">撳「取得目前定位」或「幫我搵餐廳」先會問定位權限（GitHub Pages HTTPS，有連結就用到、唔使 API key）。</p>
+      <div id="geoHelp" class="geo-help" hidden></div>
     </div>
-    <div id="areaBox" hidden>
+    <div id="areaBox" class="area-box" hidden>
+      <div class="quick-areas" id="quickAreas"></div>
+      <label class="sr" for="areaFilter">搜尋地區或港鐵站</label>
+      <input id="areaFilter" type="text" placeholder="搜尋地區／港鐵站（如：旺角、銅鑼灣、沙田）">
       <label class="sr" for="areaSelect">地區／港鐵站</label>
       <select id="areaSelect"></select>
     </div>
@@ -95,7 +104,7 @@
 
   <footer>
     <p>餐廳資料來源：Google Maps（做底）。OpenRice、Threads、IG 只係食評參考連結，唔係官方合作。</p>
-    <p>冇 API key 嗰陣，呢頁會俾你一撳去 Google Maps／OpenRice／Threads／IG 搜尋；要喺頁內直接出餐廳名、評分同相，要加 Google Places API key（見 README）。</p>
+    <p>GPS 定位直接用瀏覽器原生定位，完全唔使 API key、亦唔會上傳你嘅位置。冇 Google Places API key 嗰陣會用你嘅 GPS 座標／地區直接開 Google Maps／OpenRice／Threads／IG 搜尋；要喺頁內直接出餐廳名、評分同相先需要另外加 key（見 README）。</p>
   </footer>
 </main>
 <script src="config.js"></script>

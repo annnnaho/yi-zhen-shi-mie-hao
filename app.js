@@ -1,33 +1,59 @@
 "use strict";
 const $ = id => document.getElementById(id);
+const enc = encodeURIComponent;
+const esc = s => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
 const store = {
   get(k, d) { try { const v = localStorage.getItem("yszmh:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem("yszmh:" + k, JSON.stringify(v)); } catch {} }
 };
 
-// District / MTR list with approximate coordinates (for Places bias + map links)
-const AREAS = [
-  ["鑽石山",22.340,114.201],["黃大仙",22.342,114.193],["九龍灣",22.323,114.209],["觀塘",22.313,114.226],
-  ["旺角",22.319,114.169],["太子",22.325,114.168],["油麻地",22.313,114.170],["佐敦",22.305,114.172],
-  ["尖沙咀",22.298,114.172],["紅磡",22.303,114.182],["何文田",22.310,114.182],["九龍塘",22.337,114.176],
-  ["深水埗",22.331,114.162],["長沙灣",22.336,114.155],["荔枝角",22.338,114.148],["美孚",22.338,114.138],
-  ["新蒲崗",22.337,114.196],["土瓜灣",22.317,114.188],["啟德",22.324,114.195],["將軍澳",22.308,114.261],
-  ["調景嶺",22.307,114.251],["坑口",22.315,114.264],["寶琳",22.322,114.258],["油塘",22.297,114.237],
-  ["中環",22.282,114.158],["上環",22.286,114.151],["灣仔",22.277,114.173],["銅鑼灣",22.280,114.185],
-  ["天后",22.282,114.192],["炮台山",22.288,114.193],["北角",22.291,114.200],["鰂魚涌",22.287,114.209],
-  ["太古",22.285,114.217],["西灣河",22.281,114.222],["筲箕灣",22.279,114.229],["柴灣",22.265,114.237],
-  ["香港仔",22.249,114.154],["黃竹坑",22.248,114.168],["金鐘",22.279,114.165],["西營盤",22.286,114.142],
-  ["堅尼地城",22.282,114.129],["沙田",22.382,114.188],["大圍",22.373,114.178],["火炭",22.395,114.198],
-  ["馬鞍山",22.425,114.231],["大埔",22.445,114.164],["粉嶺",22.492,114.139],["上水",22.501,114.128],
-  ["元朗",22.445,114.035],["天水圍",22.448,114.004],["屯門",22.394,113.973],["荃灣",22.371,114.118],
-  ["葵芳",22.357,114.127],["葵興",22.363,114.131],["青衣",22.359,114.107],["東涌",22.289,113.941]
+// Hong Kong districts / MTR stations with coordinates (zero-API-key fallback + nearest-area match)
+const AREA_GROUPS = [
+  ["九龍", [
+    ["旺角",22.3193,114.1694],["尖沙咀",22.2976,114.1722],["太子",22.3245,114.1683],["油麻地",22.3130,114.1706],
+    ["佐敦",22.3049,114.1717],["柯士甸／西九龍",22.3047,114.1662],["觀塘",22.3122,114.2264],["九龍灣",22.3233,114.2141],
+    ["鑽石山",22.3400,114.2017],["黃大仙",22.3418,114.1939],["樂富",22.3381,114.1872],["九龍塘",22.3369,114.1761],
+    ["深水埗",22.3307,114.1622],["長沙灣",22.3354,114.1563],["荔枝角",22.3372,114.1483],["美孚",22.3380,114.1376],
+    ["南昌",22.3267,114.1534],["奧運",22.3178,114.1602],["紅磡",22.3029,114.1816],["何文田",22.3093,114.1827],
+    ["新蒲崗",22.3366,114.1965],["土瓜灣",22.3173,114.1877],["啟德",22.3303,114.1994],["油塘",22.2978,114.2372]
+  ]],
+  ["香港島", [
+    ["中環",22.2819,114.1581],["上環",22.2864,114.1517],["金鐘",22.2790,114.1655],["灣仔",22.2775,114.1731],
+    ["銅鑼灣",22.2802,114.1850],["天后",22.2827,114.1918],["炮台山",22.2879,114.1936],["北角",22.2910,114.2007],
+    ["鰂魚涌",22.2879,114.2096],["太古",22.2846,114.2166],["西灣河",22.2815,114.2221],["筲箕灣",22.2791,114.2286],
+    ["柴灣",22.2646,114.2371],["西營盤",22.2858,114.1426],["堅尼地城",22.2812,114.1289],["香港仔",22.2481,114.1549],
+    ["黃竹坑",22.2481,114.1682]
+  ]],
+  ["新界及離島", [
+    ["沙田",22.3826,114.1879],["大圍",22.3731,114.1786],["火炭",22.3953,114.1983],["石門",22.3879,114.2084],
+    ["馬鞍山",22.4247,114.2316],["大埔",22.4446,114.1704],["太和",22.4510,114.1612],["粉嶺",22.4922,114.1387],
+    ["上水",22.5011,114.1280],["元朗",22.4461,114.0352],["朗屏",22.4478,114.0254],["天水圍",22.4481,114.0049],
+    ["屯門",22.3953,113.9731],["荃灣",22.3736,114.1178],["荃灣西",22.3687,114.1097],["葵芳",22.3570,114.1279],
+    ["葵興",22.3632,114.1312],["荔景",22.3484,114.1261],["青衣",22.3585,114.1072],["將軍澳",22.3075,114.2600],
+    ["調景嶺",22.3043,114.2526],["坑口",22.3156,114.2644],["寶琳",22.3225,114.2581],["康城",22.2958,114.2689],
+    ["東涌",22.2892,113.9415]
+  ]]
 ];
+const AREAS = [];
+AREA_GROUPS.forEach(([group, list]) => list.forEach(([name, lat, lng]) => AREAS.push({ name, lat, lng, group })));
+const QUICK_AREAS = ["旺角", "尖沙咀", "銅鑼灣", "中環", "觀塘", "沙田", "荃灣", "元朗"];
+
 const DEFAULTS = {
   cuisine: ["乜都得","茶餐廳","日本菜","韓國菜","泰國菜","西餐","中菜","粉麵","壽司","燒肉","火鍋","甜品","咖啡"],
   exclude: ["牛肉","海鮮","辣","炸嘢","麵食","飯類","火鍋","快餐店"]
 };
+
+const savedAreaName = store.get("areaName", "旺角");
+const initialArea = AREAS.find(a => a.name === savedAreaName) || AREAS[0];
+
 const state = {
-  locMode: "geo", coords: null, area: AREAS[0],
+  locMode: "geo",
+  coords: null, // { lat, lng, accuracy, at, nearest: { area, distMeters } }
+  geoBusy: false,
+  area: initialArea,
   radius: store.get("radius", 1000),
   cuisine: new Set(), exclude: new Set(),
   people: "1 人獨食", budget: "不限", rating: 0, openNow: true,
@@ -36,6 +62,81 @@ const state = {
   presets: store.get("presets", JSON.parse(JSON.stringify(DEFAULTS)))
 };
 
+function detectEnv() {
+  const ua = navigator.userAgent || "";
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+  const isWhatsApp = /WhatsApp/i.test(ua);
+  const isIG = /Instagram/i.test(ua);
+  const isFB = /FBAN|FBAV|FB_IAB/i.test(ua);
+  const isThreads = /Barcelona/i.test(ua);
+  const isLine = /\bLine\//i.test(ua);
+  const isWeChat = /MicroMessenger/i.test(ua);
+  const isIOSWebView = isIOS && !/Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+  const isInApp = isWhatsApp || isIG || isFB || isThreads || isLine || isWeChat || isIOSWebView;
+  let inAppName = "";
+  if (isWhatsApp) inAppName = "WhatsApp";
+  else if (isIG) inAppName = "Instagram";
+  else if (isFB) inAppName = "Facebook";
+  else if (isThreads) inAppName = "Threads";
+  else if (isLine) inAppName = "LINE";
+  else if (isWeChat) inAppName = "WeChat";
+  else if (isIOSWebView) inAppName = "App 內置瀏覽器";
+  return {
+    isIOS, isAndroid, isInApp, inAppName,
+    isSecure: window.isSecureContext !== false && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")
+  };
+}
+const ENV = detectEnv();
+
+function distanceMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = d => d * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1), dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+function findNearestArea(lat, lng) {
+  let best = null, bestDist = Infinity;
+  for (const a of AREAS) {
+    const d = distanceMeters(lat, lng, a.lat, a.lng);
+    if (d < bestDist) { best = a; bestDist = d; }
+  }
+  return { area: best, distMeters: bestDist };
+}
+
+function formatDist(m) {
+  return m >= 1000 ? (m / 1000).toFixed(1) + " 公里" : m + " 米";
+}
+
+function copyPageLink(btn) {
+  const url = location.href;
+  const done = () => {
+    if (!btn) return;
+    const orig = btn.dataset.orig || btn.textContent;
+    btn.dataset.orig = orig;
+    btn.textContent = "✓ 已複製連結";
+    setTimeout(() => { btn.textContent = orig; }, 2200);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(done).catch(() => fallbackCopy(url, done));
+  } else {
+    fallbackCopy(url, done);
+  }
+}
+function fallbackCopy(text, onDone) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); document.execCommand("copy");
+    document.body.removeChild(ta); onDone();
+  } catch {
+    prompt("請長按複製呢條 HTTPS 連結：", text);
+  }
+}
+
+// Pill & tag helpers
 function pillGroup(el, items, get, set, label) {
   el.innerHTML = "";
   items.forEach(it => {
@@ -89,35 +190,299 @@ $("addExclude").onclick = () => {
   state.exclude.add(v); $("customExclude").value = ""; store.set("presets", state.presets); tagPills("exclude");
 };
 
-// Location
+// Location mode & Area / MTR fallback
 $("modeGeo").onclick = () => setLocMode("geo");
 $("modeArea").onclick = () => setLocMode("area");
 function setLocMode(m) {
   state.locMode = m;
   $("modeGeo").classList.toggle("active", m === "geo");
   $("modeArea").classList.toggle("active", m === "area");
-  $("geoBox").hidden = m !== "geo"; $("areaBox").hidden = m !== "area";
-  $("locHint").textContent = m === "geo" ? "用手機即時位置搜尋" : "揀地區／港鐵站搜尋";
+  $("geoBox").hidden = m !== "geo";
+  $("areaBox").hidden = m !== "area";
+  $("locHint").textContent = m === "geo" ? "用手機即時 GPS 搜尋（唔使 API key）" : "揀地區／港鐵站搜尋（後備免定位）";
+  refreshHints();
 }
-AREAS.forEach((a, i) => { const o = document.createElement("option"); o.value = i; o.textContent = a[0]; $("areaSelect").appendChild(o); });
-$("areaSelect").onchange = e => state.area = AREAS[+e.target.value];
 
-function getPosition() {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(new Error("呢部機／瀏覽器唔支援定位，請改揀地區／港鐵站。"));
-    navigator.geolocation.getCurrentPosition(
-      p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }),
-      err => reject(new Error(
-        err.code === 1 ? "定位權限俾瀏覽器封咗。iPhone Safari：設定 → 私隱與保安 → 定位服務 → Safari 網站 → 使用 App 期間；Android Chrome：網址列鎖頭 → 權限 → 位置 → 允許。喺 WhatsApp／IG 入面開嘅話，請用 Safari／Chrome 直接開連結。或者改揀地區／港鐵站。"
-        : "定唔到位置（可能訊號弱），再試一次或者改揀地區／港鐵站。")),
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 });
+function renderAreaSelect(filterText) {
+  const q = (filterText || "").trim().toLowerCase();
+  const sel = $("areaSelect");
+  sel.innerHTML = "";
+  let firstMatch = null;
+  let hasSelected = false;
+  AREA_GROUPS.forEach(([groupName, list]) => {
+    const matched = list.filter(([name]) => !q || name.toLowerCase().includes(q) || groupName.toLowerCase().includes(q));
+    if (!matched.length) return;
+    const og = document.createElement("optgroup");
+    og.label = groupName;
+    matched.forEach(([name]) => {
+      const areaObj = AREAS.find(a => a.name === name);
+      if (!firstMatch) firstMatch = areaObj;
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = name;
+      if (state.area && state.area.name === name) { o.selected = true; hasSelected = true; }
+      og.appendChild(o);
+    });
+    sel.appendChild(og);
+  });
+  if (!sel.options.length) {
+    const o = document.createElement("option");
+    o.value = ""; o.textContent = "搵唔到呢個地區，試下清走搜尋字";
+    sel.appendChild(o);
+  } else if (!hasSelected && firstMatch) {
+    state.area = firstMatch;
+    sel.value = firstMatch.name;
+    store.set("areaName", firstMatch.name);
+    if ($("searchHint")) refreshHints();
+  }
+  renderQuickAreas();
+}
+
+function renderQuickAreas() {
+  const el = $("quickAreas");
+  el.innerHTML = "";
+  QUICK_AREAS.forEach(name => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pill" + (state.area && state.area.name === name ? " active" : "");
+    b.textContent = name;
+    b.onclick = () => {
+      const found = AREAS.find(a => a.name === name);
+      if (!found) return;
+      state.area = found;
+      store.set("areaName", found.name);
+      $("areaFilter").value = "";
+      renderAreaSelect("");
+      refreshHints();
+    };
+    el.appendChild(b);
   });
 }
-$("getGeo").onclick = async () => {
-  $("geoStatus").textContent = "定位緊…";
-  try { state.coords = await getPosition(); $("geoStatus").textContent = "定位成功 ✓（" + state.coords.lat.toFixed(4) + ", " + state.coords.lng.toFixed(4) + "）"; }
-  catch (e) { $("geoStatus").textContent = e.message; }
+
+$("areaFilter").oninput = e => renderAreaSelect(e.target.value);
+$("areaSelect").onchange = e => {
+  const found = AREAS.find(a => a.name === e.target.value);
+  if (found) { state.area = found; store.set("areaName", found.name); renderQuickAreas(); refreshHints(); }
 };
+renderAreaSelect("");
+
+// Passive environment warning on load (NO geolocation request until button click!)
+function renderEnvBanner() {
+  const box = $("inAppWarn");
+  if (!ENV.isSecure) {
+    box.hidden = false;
+    box.innerHTML =
+      `<strong>⚠️ 呢個網址唔係 HTTPS，瀏覽器會封鎖 GPS 定位。</strong><br>` +
+      `請用 GitHub Pages 嘅 <code>https://</code> 連結開呢頁（唔好用檔案直接開或普通 http），或者改揀地區／港鐵站。` +
+      `<div class="help-actions"><button type="button" class="ghost accent" data-act="fallback">🚇 改揀地區／港鐵站</button></div>`;
+  } else if (ENV.isInApp) {
+    box.hidden = false;
+    box.innerHTML =
+      `<strong>💬 偵測到你喺 ${esc(ENV.inAppName)} 內置瀏覽器開緊呢頁</strong><br>` +
+      `內置瀏覽器成日會封鎖 GPS 定位。建議撳右上／右下角「⋯」揀 <b>用 Safari／Chrome 開啟</b>，或者複製連結貼去瀏覽器開；唔想轉瀏覽器亦可以直接揀地區／港鐵站。` +
+      `<div class="help-actions">` +
+      `<button type="button" class="ghost" data-act="copy">📋 複製連結</button>` +
+      `<button type="button" class="ghost accent" data-act="fallback">🚇 改揀地區／港鐵站</button>` +
+      `</div>`;
+  } else {
+    box.hidden = true;
+    return;
+  }
+  wireHelpActions(box);
+}
+
+function wireHelpActions(container) {
+  const fb = container.querySelector('[data-act="fallback"]');
+  if (fb) fb.onclick = () => { setLocMode("area"); $("areaBox").scrollIntoView({ behavior: "smooth", block: "nearest" }); $("areaFilter").focus(); };
+  const retry = container.querySelector('[data-act="retry"]');
+  if (retry) retry.onclick = () => { requestGeo().catch(() => {}); };
+  const cp = container.querySelector('[data-act="copy"]');
+  if (cp) cp.onclick = () => copyPageLink(cp);
+}
+
+function setGeoStatus(text, kind) {
+  const el = $("geoStatus");
+  el.textContent = text;
+  el.className = "hint geo-status" + (kind ? " " + kind : "");
+}
+
+function renderGeoHelp(errInfo) {
+  const box = $("geoHelp");
+  const isDesktop = !ENV.isIOS && !ENV.isAndroid;
+  const openInApp = ENV.isInApp || isDesktop || (errInfo && errInfo.reason === "denied");
+  const openIOS = ENV.isIOS || isDesktop;
+  const openAndroid = ENV.isAndroid || isDesktop;
+
+  const head = errInfo
+    ? `⚠️ ${esc(errInfo.title)}：${esc(errInfo.detail)}`
+    : `📖 GPS 定位設定指引（唔使 API key，有 HTTPS 連結就用到）`;
+
+  const badge = (cond, label) => cond ? `<span class="badge">${label}</span>` : "";
+
+  box.innerHTML =
+    `<div class="geo-help-head">${head}</div>` +
+    `<div class="help-actions">` +
+    `<button type="button" class="ghost accent" data-act="fallback">🚇 改揀地區／港鐵站</button>` +
+    `<button type="button" class="ghost" data-act="retry">🔄 再試一次定位</button>` +
+    `<button type="button" class="ghost" data-act="copy">📋 複製連結去 Safari／Chrome 開</button>` +
+    `</div>` +
+    `<details class="${ENV.isInApp ? "detected" : ""}" ${openInApp ? "open" : ""}>` +
+      `<summary><span>💬 WhatsApp／IG／FB 入面開唔到定位？</span>${badge(ENV.isInApp, "你而家喺 " + esc(ENV.inAppName))}</summary>` +
+      `<ol>` +
+        `<li>WhatsApp、Instagram、Facebook、Threads 嘅內置瀏覽器通常會封鎖 GPS 權限。</li>` +
+        `<li><b>iPhone：</b>撳畫面右下角／右上角「⋯」或分享圖示 → 揀 <b>「在 Safari 開啟」</b>。</li>` +
+        `<li><b>Android：</b>撳畫面右上角「⋮」→ 揀 <b>「在 Chrome 開啟」</b>（或「在瀏覽器開啟」）。</li>` +
+        `<li>或者撳上面 <b>「📋 複製連結」</b>，直接貼去 Safari／Chrome 網址列開就用到。</li>` +
+      `</ol>` +
+    `</details>` +
+    `<details class="${ENV.isIOS && !ENV.isInApp ? "detected" : ""}" ${openIOS ? "open" : ""}>` +
+      `<summary><span>📱 iPhone（Safari）開啟定位步驟</span>${badge(ENV.isIOS, "偵測到 iPhone/iPad")}</summary>` +
+      `<ol>` +
+        `<li>開手機 <b>設定 → 私隱與保安 → 定位服務</b>，確保最頂開關已開啟。</li>` +
+        `<li>同一頁向下拉，搵 <b>Safari 網站</b> → 揀 <b>「使用 App 期間」</b>，並開啟 <b>「準確位置」</b>。</li>` +
+        `<li>返去 Safari，撳網址列左邊 <b>「AA」／設定圖示 → 網站設定 → 位置 → 允許</b>。</li>` +
+        `<li>重新整理呢頁，再撳 <b>「📍 取得目前定位」</b>。</li>` +
+      `</ol>` +
+    `</details>` +
+    `<details class="${ENV.isAndroid && !ENV.isInApp ? "detected" : ""}" ${openAndroid ? "open" : ""}>` +
+      `<summary><span>🤖 Android（Chrome）開啟定位步驟</span>${badge(ENV.isAndroid, "偵測到 Android")}</summary>` +
+      `<ol>` +
+        `<li>由手機頂部拉落嚟，確保已開啟 <b>「位置資訊／GPS」</b>。</li>` +
+        `<li>喺 Chrome 撳網址列左邊 <b>鎖頭／設定圖示 → 權限 → 位置 → 允許</b>，再重新整理。</li>` +
+        `<li>如果依然失敗：去手機 <b>設定 → 應用程式 → Chrome → 權限 → 位置 → 僅在使用應用程式時允許</b>（並開「使用精確位置」）。</li>` +
+      `</ol>` +
+    `</details>`;
+  box.hidden = false;
+  wireHelpActions(box);
+}
+
+$("toggleGeoHelp").onclick = () => {
+  const box = $("geoHelp");
+  if (!box.hidden) { box.hidden = true; return; }
+  renderGeoHelp(null);
+};
+
+function classifyGeoError(err) {
+  if (err && err.reason) return err;
+  const code = err && err.code;
+  if (code === 1) {
+    return {
+      reason: "denied", code: 1,
+      title: "定位權限被拒或俾瀏覽器封咗",
+      detail: ENV.isInApp
+        ? `你喺 ${ENV.inAppName} 內置瀏覽器開緊，請用 Safari／Chrome 開呢條連結，或者改揀地區／港鐵站。`
+        : "請跟下面指引允許網站存取位置，或者直接改揀地區／港鐵站。"
+    };
+  }
+  if (code === 3) {
+    return {
+      reason: "timeout", code: 3,
+      title: "定位逾時",
+      detail: "室內、地鐵站或高樓之間 GPS 訊號可能較慢，可以再試一次，或者改揀地區／港鐵站。"
+    };
+  }
+  return {
+    reason: "unavailable", code: code || 2,
+    title: "暫時定唔到你嘅位置",
+    detail: "請確認手機已開定位服務／GPS，或者改揀地區／港鐵站。"
+  };
+}
+
+// IMPORTANT: Called ONLY from user button clicks (never on page load).
+function getPosition(onProgress) {
+  return new Promise((resolve, reject) => {
+    if (!ENV.isSecure) {
+      return reject({
+        reason: "insecure",
+        title: "需要 HTTPS 先用到定位",
+        detail: "瀏覽器規定只有 HTTPS 網頁（例如 GitHub Pages）先可以問 GPS 權限。請用 HTTPS 連結開，或者改揀地區／港鐵站。"
+      });
+    }
+    if (!navigator.geolocation) {
+      return reject({
+        reason: "unsupported",
+        title: "瀏覽器唔支援定位",
+        detail: "呢部機或瀏覽器唔支援 navigator.geolocation，請改揀地區／港鐵站。"
+      });
+    }
+    const onSuccess = p => {
+      const lat = p.coords.latitude;
+      const lng = p.coords.longitude;
+      const accuracy = Math.round(p.coords.accuracy || 0);
+      const nearest = findNearestArea(lat, lng);
+      resolve({ lat, lng, accuracy, at: Date.now(), nearest });
+    };
+    // Stage 1: high-accuracy GPS (direct in user gesture)
+    navigator.geolocation.getCurrentPosition(
+      onSuccess,
+      err => {
+        if (err.code === 1) return reject(classifyGeoError(err));
+        // Stage 2: network/Wi-Fi fallback for indoor HK malls/MTR
+        if (onProgress) onProgress("室內 GPS 訊號較弱，轉用網絡定位再試緊…");
+        navigator.geolocation.getCurrentPosition(
+          onSuccess,
+          err2 => reject(classifyGeoError(err2)),
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+    );
+  });
+}
+
+function applyGeoSuccess(coords) {
+  state.coords = coords;
+  const near = coords.nearest;
+  const inHK = near && near.distMeters <= 4000;
+  const accText = coords.accuracy ? ` · 準確度 ±${coords.accuracy} 米` : "";
+  const coordText = `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
+  const statusMsg = inHK
+    ? `定位成功 ✓ 約喺 ${near.area.name} 附近（約 ${formatDist(near.distMeters)}${accText}）`
+    : `定位成功 ✓（${coordText}${accText}）`;
+  setGeoStatus(statusMsg, "ok");
+  $("getGeo").textContent = "🔄 重新定位";
+  const mapLink = $("geoMapLink");
+  mapLink.href = `https://www.google.com/maps/search/?api=1&query=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`;
+  mapLink.hidden = false;
+  $("geoHelp").hidden = true;
+  // Sync fallback dropdown to nearest HK station for convenience
+  if (inHK) {
+    state.area = near.area;
+    store.set("areaName", near.area.name);
+    $("areaFilter").value = "";
+    renderAreaSelect("");
+  }
+}
+
+let geoPromise = null;
+function requestGeo() {
+  if (geoPromise) return geoPromise;
+  state.geoBusy = true;
+  const btn = $("getGeo");
+  btn.disabled = true;
+  btn.textContent = "📡 定位緊…";
+  setGeoStatus("問緊瀏覽器定位權限／搵緊你嘅位置…", "");
+  geoPromise = getPosition(msg => setGeoStatus(msg, ""))
+    .then(coords => {
+      applyGeoSuccess(coords);
+      return coords;
+    })
+    .catch(e => {
+      const info = classifyGeoError(e);
+      setGeoStatus(`${info.title}（見下面指引，或者改揀地區／港鐵站）`, "err");
+      btn.textContent = "📍 取得目前定位";
+      renderGeoHelp(info);
+      throw info;
+    })
+    .finally(() => {
+      state.geoBusy = false;
+      btn.disabled = false;
+      geoPromise = null;
+    });
+  return geoPromise;
+}
+
+$("getGeo").onclick = () => { requestGeo().catch(() => {}); };
 
 // Filters
 pillGroup($("radiusPills"), [500, 1000, 1500, 3000], () => state.radius,
@@ -151,39 +516,70 @@ $("modeFast").onclick = () => { state.images = state.openrice = state.social = f
 function refreshHints() {
   $("radiusHint").textContent = "搜尋半徑 " + (state.radius >= 1000 ? state.radius / 1000 + " 公里" : state.radius + " 米");
   $("countHint").textContent = state.count === 1 ? "只搵最啱嗰 1 間，最快有得食。" : "出 " + state.count + " 間，有得揀。";
-  $("searchHint").textContent = "出 " + state.count + " 間" + (!state.images && !state.openrice && !state.social ? "，⚡ 快速模式" : "");
+  const locText = state.locMode === "geo" ? "📍 目前定位" : ("🚇 " + (state.area ? state.area.name : "地區"));
+  $("searchHint").textContent = locText + " · 出 " + state.count + " 間" + (!state.images && !state.openrice && !state.social ? " · ⚡ 快速模式" : "");
 }
+
 const API_KEY = (window.CONFIG && window.CONFIG.GOOGLE_PLACES_API_KEY || "").trim();
 $("apiNote").textContent = API_KEY
-  ? "已接 Google Places API：會喺頁內直接出餐廳、評分同相（圖片開關控制）。"
-  : "而家係搜尋連結模式（冇 API key、唔使錢）：撳掣會開 Google Maps 搜尋結果俾你揀。要頁內直接出餐廳名／評分／相，喺 config.js 加 Google Places API key（見 README）。";
+  ? "已接 Google Places API：GPS 定位＋頁內直接出餐廳、評分同相（圖片開關控制）。"
+  : "✅ 免 API key 模式：GPS 定位完全免費、有連結就用到！撳掣會帶住你嘅即時 GPS 座標同篩選條件開 Google Maps／OpenRice／Threads／IG 搜尋（要喺頁內直接顯示餐廳相先至需要加 Places API key）。";
 
-// Search-link builders
-const enc = encodeURIComponent;
-function queryText(placeName) {
+// Search-link builders (no API key needed!)
+function zoomForRadius(r) {
+  if (r <= 500) return 16;
+  if (r <= 1500) return 15;
+  return 14;
+}
+
+function queryText(placeName, angle) {
   const cuisine = [...state.cuisine].filter(c => c !== "乜都得").join(" ");
   const excl = [...state.exclude].map(x => "-" + x).join(" ");
-  return [cuisine || "餐廳", placeName, state.budget !== "不限" ? state.budget : "", excl].filter(Boolean).join(" ");
+  const budget = state.budget !== "不限" ? state.budget : "";
+  return [cuisine || "餐廳", angle || "", placeName || "", budget, excl].filter(Boolean).join(" ");
 }
-function linksFor(name, placeName, lat, lng) {
-  const q = name ? name + " " + placeName : queryText(placeName);
-  const links = [
-    ["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(q) + (lat ? "&center=" + lat + "," + lng : "")]
-  ];
-  if (state.openrice) links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(name || queryText(placeName))]);
+
+function buildLinks(opts) {
+  // opts: { restaurantName, mapQuery, textArea, lat, lng }
+  const { restaurantName, mapQuery, textArea, lat, lng } = opts;
+  const links = [];
+  if (restaurantName) {
+    const q = restaurantName + (textArea ? " " + textArea : "");
+    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(q)]);
+  } else if (lat != null && lng != null) {
+    // Centers Google Maps directly on GPS/Area coordinates + searches actual filters without any API key
+    const z = zoomForRadius(state.radius);
+    const cleanQuery = mapQuery.replace(/[\/／]+/g, " ").trim() || "餐廳";
+    links.push(["🧭 Google Maps", `https://www.google.com/maps/search/${enc(cleanQuery)}/@${lat.toFixed(6)},${lng.toFixed(6)},${z}z`]);
+  } else {
+    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(mapQuery)]);
+  }
+  const socialTarget = restaurantName || queryText(textArea || "香港");
+  if (state.openrice) {
+    links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(socialTarget)]);
+  }
   if (state.social) {
-    links.push(["🧵 Threads", "https://www.threads.net/search?q=" + enc((name || placeName) + " 餐廳 推薦")]);
-    links.push(["📸 IG", "https://www.instagram.com/explore/search/keyword/?q=" + enc((name || placeName) + " 美食")]);
+    const keyword = restaurantName || [textArea || "香港", [...state.cuisine].filter(c => c !== "乜都得")[0] || "餐廳"].filter(Boolean).join(" ");
+    links.push(["🧵 Threads", "https://www.threads.net/search?q=" + enc(keyword + " 推薦")]);
+    links.push(["📸 IG", "https://www.instagram.com/explore/search/keyword/?q=" + enc(keyword + " 美食")]);
   }
   return links;
 }
+
 function cardHTML(r) {
-  const links = linksFor(r.name, r.place, r.lat, r.lng)
-    .map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${t}</a>`).join("");
-  const img = state.images && r.photo ? `<img src="${r.photo}" alt="${r.name} 圖片預覽" loading="lazy">` : "";
-  const meta = [r.rating ? "⭐ " + r.rating + (r.reviews ? " (" + r.reviews + " 則評論)" : "") : "",
-    r.price || "", r.address || "", r.open === true ? "營業中" : r.open === false ? "已休息" : ""].filter(Boolean).join(" · ");
-  return `<article class="result">${img}<h3>${r.name}</h3><div>${meta}</div><div class="links">${links}</div></article>`;
+  const links = buildLinks({
+    restaurantName: r.restaurantName || "",
+    mapQuery: r.mapQuery || queryText(r.place),
+    textArea: r.textArea || r.place || "",
+    lat: r.lat, lng: r.lng
+  }).map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`).join("");
+  const img = state.images && r.photo ? `<img src="${esc(r.photo)}" alt="${esc(r.title)} 圖片預覽" loading="lazy">` : "";
+  const meta = [
+    r.rating ? "⭐ " + r.rating + (r.reviews ? " (" + r.reviews + " 則評論)" : "") : "",
+    r.price || "", r.address || "",
+    r.open === true ? "營業中" : r.open === false ? "已休息" : ""
+  ].filter(Boolean).map(esc).join(" · ");
+  return `<article class="result">${img}<h3>${esc(r.title)}</h3><div class="meta">${meta}</div><div class="links">${links}</div></article>`;
 }
 
 async function placesSearch(lat, lng, placeName) {
@@ -204,16 +600,17 @@ async function placesSearch(lat, lng, placeName) {
   if (!res.ok) throw new Error("Google Places API 回覆 " + res.status + "，檢查 key 限制／配額，或者用搜尋連結模式。");
   const data = await res.json();
   let list = (data.places || []).map(p => ({
-    name: p.displayName && p.displayName.text, address: p.formattedAddress,
+    title: p.displayName && p.displayName.text,
+    restaurantName: p.displayName && p.displayName.text,
+    address: p.formattedAddress,
     rating: p.rating, reviews: p.userRatingCount,
     price: { PRICE_LEVEL_INEXPENSIVE: "$", PRICE_LEVEL_MODERATE: "$$", PRICE_LEVEL_EXPENSIVE: "$$$", PRICE_LEVEL_VERY_EXPENSIVE: "$$$$" }[p.priceLevel] || "",
     open: p.currentOpeningHours && p.currentOpeningHours.openNow,
     lat: p.location && p.location.latitude, lng: p.location && p.location.longitude,
     photo: state.images && p.photos && p.photos[0]
       ? "https://places.googleapis.com/v1/" + p.photos[0].name + "/media?maxWidthPx=800&key=" + API_KEY : "",
-    place: placeName
-  })).filter(r => r.name && (!state.rating || (r.rating || 0) >= state.rating));
-  // shuffle, then take requested count (random pick feel)
+    place: placeName, textArea: placeName
+  })).filter(r => r.title && (!state.rating || (r.rating || 0) >= state.rating));
   list.sort(() => Math.random() - 0.5);
   return list.slice(0, state.count);
 }
@@ -235,41 +632,68 @@ $("searchBtn").onclick = async () => {
   const box = $("results");
   box.innerHTML = '<p class="hint center">🍜 搵緊餐廳…</p>';
   try {
-    let lat, lng, placeName;
+    let lat, lng, label, textArea, banner;
+    const radiusLabel = state.radius >= 1000 ? (state.radius / 1000) + " 公里" : state.radius + " 米";
     if (state.locMode === "geo") {
-      if (!state.coords) state.coords = await getPosition();
-      ({ lat, lng } = state.coords); placeName = "我附近";
-      $("geoStatus").textContent = "定位成功 ✓";
+      const coords = state.coords || await requestGeo();
+      ({ lat, lng } = coords);
+      const inHK = coords.nearest && coords.nearest.distMeters <= 4000;
+      textArea = inHK ? coords.nearest.area.name : "";
+      label = inHK ? `我附近（${textArea}）` : "我附近";
+      banner = `📍 已用你嘅目前 GPS 定位搜尋（${inHK ? "約喺 " + textArea + " 附近 · " : ""}${lat.toFixed(4)}, ${lng.toFixed(4)} · 半徑 ${radiusLabel}）`;
     } else {
-      [placeName, lat, lng] = state.area;
+      if (!state.area) throw new Error("請先揀一個地區／港鐵站。");
+      ({ name: label, lat, lng } = state.area);
+      textArea = label;
+      banner = `🚇 已用 ${label} 搜尋（半徑 ${radiusLabel}）`;
     }
-    saveRecent(placeName + " · " + ([...state.cuisine].join("/") || "乜都得") + " · " + state.count + " 間");
+    saveRecent(label + " · " + ([...state.cuisine].join("/") || "乜都得") + " · " + state.count + " 間");
     if (API_KEY) {
-      const list = await placesSearch(lat, lng, placeName === "我附近" ? "" : placeName);
-      box.innerHTML = list.length ? list.map(cardHTML).join("")
-        : '<div class="error">搵唔到符合條件嘅餐廳，放寬距離／評分再試。</div>';
+      const list = await placesSearch(lat, lng, state.locMode === "geo" ? "" : label);
+      box.innerHTML = `<div class="result-banner">${esc(banner)}</div>` + (list.length
+        ? list.map(cardHTML).join("")
+        : '<div class="error">搵唔到符合條件嘅餐廳，放寬距離／評分再試。</div>');
     } else {
-      // Search-link mode: one card per requested slot, each a tailored search.
-      const angles = ["最高評分", "最多人推薦", "就近", "抵食", "新開"];
+      // Zero-API-key search-link mode: uses exact GPS coordinates on Google Maps + nearest HK area on OpenRice/Threads/IG
+      const angles = [
+        ["高評分", "最高評分"],
+        ["人氣推薦", "最多人推薦"],
+        ["", "就近精選"],
+        ["抵食", "性價比抵食"],
+        ["新開", "新開試新嘢"]
+      ];
+      const cuisineLabel = [...state.cuisine].filter(c => c !== "乜都得").join("／") || "餐廳";
       const cards = [];
       for (let i = 0; i < state.count; i++) {
+        const [angleQuery, angleTitle] = angles[i % angles.length];
+        const mapQ = queryText(state.locMode === "area" ? label : "", state.count > 1 ? angleQuery : "");
         cards.push(cardHTML({
-          name: (placeName === "我附近" ? "附近" : placeName) + "餐廳搜尋" + (state.count > 1 ? "（" + angles[i] + "）" : ""),
-          place: placeName === "我附近" ? "" : placeName, lat, lng,
-          address: "撳 Google Maps 睇即時餐廳、評分、價位同營業時間" +
-            (state.openNow ? "（記得開「營業中」篩選）" : "")
+          title: `${textArea ? textArea + "附近" : "你附近"} · ${cuisineLabel}${state.count > 1 ? "（" + angleTitle + "）" : ""}`,
+          mapQuery: mapQ,
+          textArea,
+          lat, lng,
+          address: `搜尋條件：${mapQ}` +
+            (state.rating ? ` · ${state.rating} 分以上` : "") +
+            (state.openNow ? "（入 Google Maps 記得開「營業中」）" : "")
         }));
       }
-      box.innerHTML = cards.join("") +
-        '<p class="hint">想喺呢頁直接見到餐廳名同相？加 Google Places API key（README 有步驟）。</p>';
+      box.innerHTML = `<div class="result-banner">${esc(banner)}</div>` + cards.join("") +
+        '<p class="hint">Google Maps 連結已直接鎖定你嘅 GPS 座標／所選地區，唔使任何 API key。想喺頁內直接出餐廳相先需要加 Places API key（見 README）。</p>';
     }
     box.scrollIntoView({ behavior: "smooth" });
   } catch (e) {
-    box.innerHTML = '<div class="error">' + e.message +
-      '<div class="links"><a href="#" id="fallbackArea">改揀地區／港鐵站</a></div></div>';
-    const f = $("fallbackArea");
-    if (f) f.onclick = ev => { ev.preventDefault(); setLocMode("area"); $("areaSelect").focus(); };
+    const isGeoErr = e && typeof e === "object" && e.title;
+    const msg = isGeoErr ? `${e.title}：${e.detail}` : (e && e.message ? e.message : "搜尋失敗，請再試一次。");
+    box.innerHTML = `<div class="error">${esc(msg)}` +
+      `<div class="help-actions" style="margin-top:10px">` +
+      `<button type="button" class="ghost accent" data-act="fallback">🚇 改揀地區／港鐵站</button>` +
+      `<button type="button" class="ghost" data-act="retry">🔄 再試定位</button>` +
+      `<button type="button" class="ghost" data-act="copy">📋 複製連結</button>` +
+      `</div></div>`;
+    wireHelpActions(box);
+    if (isGeoErr) $("geoHelp").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 };
 
+renderEnvBanner();
 tagPills("cuisine"); tagPills("exclude"); syncToggles(); refreshHints(); renderRecent();
