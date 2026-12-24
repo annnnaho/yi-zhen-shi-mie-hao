@@ -49,4 +49,27 @@ select,input[type=text]{width:100%;padding:11px;border:1px solid #cbd6df;border-
 .quick-areas .pill{padding:6px 11px;font-size:13px}
 .result-banner{background:#eef6ff;border:1px solid #c5ddf5;border-radius:12px;padding:10px 12px;font-size:14px;color:#123c69;margin-bottom:10px;line-height:1.5}
 .result .meta{color:#435468;font-size:14px;line-height:1.5}
+.res-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:6px 0 4px}
+.res-head h2{font-size:21px;margin:0;color:#111c2d}
+.res-time{color:#6b7a89;font-size:13px;white-space:nowrap}
+.res-sub{color:#5b6b7a;font-size:14px;margin:0 0 12px}
+.summary-note{background:#f3f6f8;border-radius:16px;padding:13px 15px;color:#4a5b6a;font-size:14px;line-height:1.65;margin-bottom:16px}
+.pick-card{background:#fff;border:1px solid #e4ecf1;border-radius:20px;padding:18px;margin-bottom:14px;box-shadow:0 4px 18px rgba(17,28,45,.06)}
+.pick-card.hero{box-shadow:0 8px 26px rgba(17,28,45,.09);border-color:#dce6ed}
+.pick-photo{width:100%;max-height:220px;object-fit:cover;border-radius:14px;margin-bottom:12px;display:block}
+.pick-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.pick-name{margin:0;font-size:21px;line-height:1.25;color:#111c2d}
+.status-pill{border-radius:999px;padding:4px 10px;font-size:13px;font-weight:700;white-space:nowrap;flex-shrink:0}
+.status-pill.open{background:#dcfce7;color:#15803d}
+.status-pill.closed{background:#fee2e2;color:#b91c1c}
+.pick-meta{color:#5b6b7a;font-size:14px;margin-top:6px;line-height:1.5}
+.pick-reason{color:#2d3b48;font-size:15px;line-height:1.65;margin:12px 0}
+.pick-addr{color:#6b7a89;font-size:13px;line-height:1.55;margin:0 0 12px}
+.pick-actions{display:flex;gap:10px;margin:4px 0 24px}
+.pick-reroll{flex:1;border:0;border-radius:16px;background:#111c2d;color:#fff;font-size:16px;font-weight:700;padding:14px 16px;cursor:pointer}
+.pick-research{border:1px solid #d0dbe4;border-radius:16px;background:#fff;color:#111c2d;font-size:15px;font-weight:600;padding:14px 16px;cursor:pointer;white-space:nowrap}
+.all-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:6px 0 14px}
+.all-head h3{margin:0;font-size:19px;color:#111c2d}
+.sort-pills{display:flex;gap:6px}
+.sort-pills .pill{padding:6px 13px;font-size:14px}
 footer{color:#6b7a89;font-size:13px;line-height:1.6;border-top:1px solid #e4ebef;margin-top:28px;padding-top:14px}
