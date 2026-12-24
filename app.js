@@ -521,11 +521,24 @@ function refreshHints() {
 }
 
 const API_KEY = (window.CONFIG && window.CONFIG.GOOGLE_PLACES_API_KEY || "").trim();
-$("apiNote").textContent = API_KEY
-  ? "已接 Google Places API：GPS 定位＋頁內直接出餐廳、評分同相（圖片開關控制）。"
-  : "✅ 免 API key 模式：GPS 定位完全免費、有連結就用到！撳掣會帶住你嘅即時 GPS 座標同篩選條件開 Google Maps／OpenRice／Threads／IG 搜尋（要喺頁內直接顯示餐廳相先至需要加 Places API key）。";
+let backendPlacesEnabled = false;
+let lastSearch = null; // { allPlaces, displayPlaces, heroIdx, sort, meta }
 
-// Search-link builders (no API key needed!)
+function updateApiNote() {
+  if (backendPlacesEnabled || API_KEY) {
+    $("apiNote").textContent = "✅ 已接通即時餐廳資料＋免登入 GPS 定位：揀好條件撳「幫我搵餐廳」就會直接抽出附近真實餐廳、步行時間、營業狀態同評分！";
+  } else {
+    $("apiNote").textContent = "✅ 免 API key 模式：GPS 定位完全免費、有連結就用到！撳掣會帶住你嘅即時 GPS 座標同篩選條件開 Google Maps／OpenRice／Threads／IG 搜尋。";
+  }
+}
+updateApiNote();
+
+// Check if Cloud Run backend Places proxy is active (silent 404 fallback on static GitHub Pages)
+fetch("/api/status").then(r => r.ok ? r.json() : null).then(d => {
+  if (d && d.placesEnabled) { backendPlacesEnabled = true; updateApiNote(); }
+}).catch(() => {});
+
+// Search-link builders (also used as OpenRice/Threads/IG links & static fallback)
 function zoomForRadius(r) {
   if (r <= 500) return 16;
   if (r <= 1500) return 15;
@@ -539,29 +552,38 @@ function queryText(placeName, angle) {
   return [cuisine || "餐廳", angle || "", placeName || "", budget, excl].filter(Boolean).join(" ");
 }
 
+function placesQueryText(placeName) {
+  const cuisine = [...state.cuisine].filter(c => c !== "乜都得").join(" ");
+  return [placeName || "", cuisine || "餐廳"].filter(Boolean).join(" ").trim();
+}
+
 function buildLinks(opts) {
-  // opts: { restaurantName, mapQuery, textArea, lat, lng }
-  const { restaurantName, mapQuery, textArea, lat, lng } = opts;
+  const { restaurantName, mapQuery, textArea, lat, lng, googleMapsUri, phone } = opts;
   const links = [];
-  if (restaurantName) {
+  if (phone) {
+    const telHref = "tel:" + phone.replace(/[^\d+]/g, "");
+    links.push(["📞 打電話", telHref, false]);
+  }
+  if (googleMapsUri) {
+    links.push(["🧭 Google Maps", googleMapsUri, true]);
+  } else if (restaurantName) {
     const q = restaurantName + (textArea ? " " + textArea : "");
-    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(q)]);
+    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(q), true]);
   } else if (lat != null && lng != null) {
-    // Centers Google Maps directly on GPS/Area coordinates + searches actual filters without any API key
     const z = zoomForRadius(state.radius);
     const cleanQuery = mapQuery.replace(/[\/／]+/g, " ").trim() || "餐廳";
-    links.push(["🧭 Google Maps", `https://www.google.com/maps/search/${enc(cleanQuery)}/@${lat.toFixed(6)},${lng.toFixed(6)},${z}z`]);
+    links.push(["🧭 Google Maps", `https://www.google.com/maps/search/${enc(cleanQuery)}/@${lat.toFixed(6)},${lng.toFixed(6)},${z}z`, true]);
   } else {
-    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(mapQuery)]);
+    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(mapQuery), true]);
   }
   const socialTarget = restaurantName || queryText(textArea || "香港");
   if (state.openrice) {
-    links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(socialTarget)]);
+    links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(socialTarget), true]);
   }
   if (state.social) {
     const keyword = restaurantName || [textArea || "香港", [...state.cuisine].filter(c => c !== "乜都得")[0] || "餐廳"].filter(Boolean).join(" ");
-    links.push(["🧵 Threads", "https://www.threads.net/search?q=" + enc(keyword + " 推薦")]);
-    links.push(["📸 IG", "https://www.instagram.com/explore/search/keyword/?q=" + enc(keyword + " 美食")]);
+    links.push(["🧵 Threads", "https://www.threads.net/search?q=" + enc(keyword + " 推薦"), true]);
+    links.push(["📸 IG", "https://www.instagram.com/explore/search/keyword/?q=" + enc(keyword + " 美食"), true]);
   }
   return links;
 }
@@ -572,7 +594,7 @@ function cardHTML(r) {
     mapQuery: r.mapQuery || queryText(r.place),
     textArea: r.textArea || r.place || "",
     lat: r.lat, lng: r.lng
-  }).map(([t, u]) => `<a href="${esc(u)}" target="_blank" rel="noopener">${t}</a>`).join("");
+  }).map(([t, u, blank]) => `<a href="${esc(u)}"${blank ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`).join("");
   const img = state.images && r.photo ? `<img src="${esc(r.photo)}" alt="${esc(r.title)} 圖片預覽" loading="lazy">` : "";
   const meta = [
     r.rating ? "⭐ " + r.rating + (r.reviews ? " (" + r.reviews + " 則評論)" : "") : "",
@@ -582,37 +604,306 @@ function cardHTML(r) {
   return `<article class="result">${img}<h3>${esc(r.title)}</h3><div class="meta">${meta}</div><div class="links">${links}</div></article>`;
 }
 
-async function placesSearch(lat, lng, placeName) {
-  const body = {
-    textQuery: queryText(placeName), languageCode: "zh-HK", regionCode: "HK",
-    maxResultCount: Math.min(20, Math.max(state.count * 3, 10)),
-    locationBias: { circle: { center: { latitude: lat, longitude: lng }, radius: state.radius } },
-    openNow: state.openNow || undefined
+const PRICE_SYMBOL = {
+  PRICE_LEVEL_INEXPENSIVE: "$",
+  PRICE_LEVEL_MODERATE: "$$",
+  PRICE_LEVEL_EXPENSIVE: "$$$",
+  PRICE_LEVEL_VERY_EXPENSIVE: "$$$$"
+};
+
+function budgetMatches(priceLevel) {
+  if (state.budget === "不限" || !priceLevel) return 0;
+  const map = {
+    "$50 以下": ["PRICE_LEVEL_INEXPENSIVE"],
+    "$50–100": ["PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE"],
+    "$100–200": ["PRICE_LEVEL_MODERATE", "PRICE_LEVEL_EXPENSIVE"],
+    "$200 以上": ["PRICE_LEVEL_EXPENSIVE", "PRICE_LEVEL_VERY_EXPENSIVE"]
   };
+  const wanted = map[state.budget] || [];
+  return wanted.includes(priceLevel) ? 1 : -1;
+}
+
+function getTodayHours(weekdayDescriptions) {
+  if (!Array.isArray(weekdayDescriptions) || !weekdayDescriptions.length) return "";
+  // weekdayDescriptions from Google Places starts Monday=0 ... Sunday=6
+  let hkDay;
+  try {
+    const wd = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Hong_Kong", weekday: "short" }).format(new Date());
+    hkDay = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 }[wd];
+  } catch {
+    const d = new Date().getDay();
+    hkDay = d === 0 ? 6 : d - 1;
+  }
+  const line = weekdayDescriptions[hkDay];
+  if (!line) return "";
+  const idx = line.indexOf(":");
+  const idxFull = line.indexOf("：");
+  const splitAt = idxFull >= 0 && (idx < 0 || idxFull < idx) ? idxFull : idx;
+  const hours = (splitAt >= 0 ? line.slice(splitAt + 1).trim() : line.trim())
+    .replace(/Open 24 hours/i, "24 小時營業")
+    .replace(/^Closed$/i, "休息");
+  return hours ? "今日 " + hours : "";
+}
+
+function formatHKTime(date) {
+  try {
+    const parts = new Intl.DateTimeFormat("zh-HK", {
+      timeZone: "Asia/Hong_Kong",
+      day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hour12: true
+    }).formatToParts(date);
+    const get = t => (parts.find(p => p.type === t) || {}).value || "";
+    return `${get("day")}/${get("month")} ${get("dayPeriod")}${get("hour")}:${get("minute")} 查好`;
+  } catch {
+    return "啱啱查好";
+  }
+}
+
+function buildReason(p, isClosest) {
+  const bits = [];
+  if (isClosest && p.distMeters != null) {
+    bits.push(`離你最近，行 ${p.walkMins} 分鐘左右就到`);
+  } else if (p.distMeters != null) {
+    bits.push(p.walkMins <= 8 ? `步行約 ${p.walkMins} 分鐘就到` : `距離約 ${formatDist(p.distMeters)}`);
+  }
+  if (p.openNow === true) bits.push("而家開緊");
+  if (p.rating && p.rating >= 4.2) bits.push(`評分有 ${p.rating} 分（${p.reviews} 則評論）`);
+  const peopleNote = state.people === "1 人獨食"
+    ? `一個人食${p.category !== "餐廳" ? p.category : ""}都好方便`
+    : `${state.people}聚餐都幾啱`;
+  bits.push(peopleNote);
+  return bits.join("，") + "。";
+}
+
+function normalizePlaces(rawList, originLat, originLng, fallbackArea) {
+  const excludes = [...state.exclude].map(s => s.toLowerCase());
+  return rawList
+    .map(p => {
+      const distMeters = (p.lat != null && p.lng != null)
+        ? distanceMeters(originLat, originLng, p.lat, p.lng) : null;
+      const walkMins = distMeters != null ? Math.max(1, Math.round(distMeters / 75)) : null;
+      const near = (p.lat != null && p.lng != null) ? findNearestArea(p.lat, p.lng) : null;
+      const areaLabel = (near && near.distMeters <= 3500) ? near.area.name : (fallbackArea || "");
+      const priceMatch = budgetMatches(p.priceLevel);
+      const hasCJK = /[\u4e00-\u9fff]/.test(p.name || "");
+      const fitScore =
+        (p.openNow === true ? 25 : 0) +
+        (p.rating ? p.rating * 10 : 35) +
+        Math.min(15, Math.log10((p.reviews || 0) + 1) * 5) +
+        (distMeters != null ? Math.max(0, 30 - distMeters / 60) : 0) +
+        priceMatch * 12 +
+        (hasCJK ? 4 : 0);
+      return {
+        ...p,
+        price: PRICE_SYMBOL[p.priceLevel] || "",
+        distMeters,
+        walkMins,
+        areaLabel,
+        todayHours: getTodayHours(p.weekdayDescriptions),
+        fitScore
+      };
+    })
+    .filter(p => {
+      if (!p.name) return false;
+      if (state.rating && (p.rating || 0) < state.rating) return false;
+      if (p.distMeters != null && p.distMeters > Math.max(state.radius * 1.6, 2000)) return false;
+      if (excludes.length) {
+        const hay = (p.name + " " + p.category + " " + p.address).toLowerCase();
+        if (excludes.some(ex => hay.includes(ex))) return false;
+      }
+      return true;
+    });
+}
+
+async function fetchPlacesFromBackend(lat, lng, placeName) {
+  const resp = await fetch("/api/places/search", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: placesQueryText(placeName),
+      lat, lng,
+      radiusMeters: state.radius,
+      openNow: state.openNow,
+      includePhotos: state.images,
+      maxResultCount: 15
+    })
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data.error || `Google Places API 錯誤（HTTP ${resp.status}）`);
+    err.status = resp.status;
+    throw err;
+  }
+  return data.places || [];
+}
+
+async function fetchPlacesDirect(lat, lng, placeName) {
+  const fields = [
+    "places.id", "places.displayName", "places.primaryTypeDisplayName",
+    "places.formattedAddress", "places.nationalPhoneNumber", "places.rating",
+    "places.userRatingCount", "places.priceLevel", "places.currentOpeningHours.openNow",
+    "places.currentOpeningHours.weekdayDescriptions", "places.location", "places.googleMapsUri"
+  ];
+  if (state.images) fields.push("places.photos");
   const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
     headers: {
       "Content-Type": "application/json", "X-Goog-Api-Key": API_KEY,
-      "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.priceLevel,places.currentOpeningHours.openNow,places.location,places.photos,places.types"
+      "X-Goog-FieldMask": fields.join(",")
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify({
+      textQuery: placesQueryText(placeName), languageCode: "zh-HK", regionCode: "HK",
+      pageSize: 15,
+      locationBias: { circle: { center: { latitude: lat, longitude: lng }, radius: state.radius } },
+      ...(state.openNow ? { openNow: true } : {})
+    })
   });
-  if (!res.ok) throw new Error("Google Places API 回覆 " + res.status + "，檢查 key 限制／配額，或者用搜尋連結模式。");
+  if (!res.ok) throw new Error("Google Places API 回覆 " + res.status + "，檢查 key 限制／配額。");
   const data = await res.json();
-  let list = (data.places || []).map(p => ({
-    title: p.displayName && p.displayName.text,
-    restaurantName: p.displayName && p.displayName.text,
-    address: p.formattedAddress,
-    rating: p.rating, reviews: p.userRatingCount,
-    price: { PRICE_LEVEL_INEXPENSIVE: "$", PRICE_LEVEL_MODERATE: "$$", PRICE_LEVEL_EXPENSIVE: "$$$", PRICE_LEVEL_VERY_EXPENSIVE: "$$$$" }[p.priceLevel] || "",
-    open: p.currentOpeningHours && p.currentOpeningHours.openNow,
-    lat: p.location && p.location.latitude, lng: p.location && p.location.longitude,
-    photo: state.images && p.photos && p.photos[0]
-      ? "https://places.googleapis.com/v1/" + p.photos[0].name + "/media?maxWidthPx=800&key=" + API_KEY : "",
-    place: placeName, textArea: placeName
-  })).filter(r => r.title && (!state.rating || (r.rating || 0) >= state.rating));
-  list.sort(() => Math.random() - 0.5);
-  return list.slice(0, state.count);
+  return (data.places || []).map(p => ({
+    id: p.id || "",
+    name: (p.displayName && p.displayName.text) || "",
+    category: (p.primaryTypeDisplayName && p.primaryTypeDisplayName.text) || "餐廳",
+    address: p.formattedAddress || "",
+    phone: p.nationalPhoneNumber || "",
+    rating: typeof p.rating === "number" ? p.rating : null,
+    reviews: typeof p.userRatingCount === "number" ? p.userRatingCount : 0,
+    priceLevel: p.priceLevel || "",
+    openNow: p.currentOpeningHours ? p.currentOpeningHours.openNow : null,
+    weekdayDescriptions: (p.currentOpeningHours && p.currentOpeningHours.weekdayDescriptions) || [],
+    lat: p.location ? p.location.latitude : null,
+    lng: p.location ? p.location.longitude : null,
+    googleMapsUri: p.googleMapsUri || "",
+    directPhotoUrl: state.images && p.photos && p.photos[0]
+      ? "https://places.googleapis.com/v1/" + p.photos[0].name + "/media?maxWidthPx=800&key=" + API_KEY : ""
+  }));
+}
+
+function pickCardHTML(p, isHero, isClosest) {
+  const statusPill = p.openNow === true
+    ? '<span class="status-pill open">開緊</span>'
+    : p.openNow === false
+      ? '<span class="status-pill closed">已休息</span>' : "";
+  const photoSrc = state.images
+    ? (p.photoName ? `/api/places/photo?name=${enc(p.photoName)}` : (p.directPhotoUrl || ""))
+    : "";
+  const img = photoSrc ? `<img class="pick-photo" src="${esc(photoSrc)}" alt="${esc(p.name)} 圖片" loading="lazy">` : "";
+  const metaParts = [
+    p.category,
+    p.areaLabel,
+    p.distMeters != null ? formatDist(p.distMeters) : "",
+    p.walkMins != null ? `步行約 ${p.walkMins} 分鐘` : "",
+    p.rating ? `⭐ ${p.rating}${p.reviews ? " (" + p.reviews + ")" : ""}` : "",
+    p.price
+  ].filter(Boolean).map(esc).join(" · ");
+  const addrLine = [p.address, p.todayHours].filter(Boolean).map(esc).join(" · ");
+  const links = buildLinks({
+    restaurantName: p.name,
+    textArea: p.areaLabel || "",
+    lat: p.lat, lng: p.lng,
+    googleMapsUri: p.googleMapsUri,
+    phone: p.phone
+  }).map(([t, u, blank]) => `<a href="${esc(u)}"${blank ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`).join("");
+  return `<article class="pick-card${isHero ? " hero" : ""}">` +
+    img +
+    `<div class="pick-top"><h3 class="pick-name">${esc(p.name)}</h3>${statusPill}</div>` +
+    `<div class="pick-meta">${metaParts}</div>` +
+    `<p class="pick-reason">${esc(buildReason(p, isClosest))}</p>` +
+    (addrLine ? `<p class="pick-addr">${addrLine}</p>` : "") +
+    `<div class="links">${links}</div>` +
+  `</article>`;
+}
+
+function renderLiveResults() {
+  if (!lastSearch) return;
+  const box = $("results");
+  const { allPlaces, heroIdx, sort, meta } = lastSearch;
+  const hero = allPlaces[heroIdx] || allPlaces[0];
+  const minDist = Math.min(...allPlaces.map(p => p.distMeters != null ? p.distMeters : Infinity));
+
+  const sorted = [...allPlaces];
+  if (sort === "nearest") {
+    sorted.sort((a, b) => (a.distMeters ?? 9e9) - (b.distMeters ?? 9e9));
+  } else if (sort === "rating") {
+    sorted.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviews ?? 0) - (a.reviews ?? 0));
+  } else {
+    sorted.sort((a, b) => b.fitScore - a.fitScore);
+  }
+  const shownList = sorted.slice(0, Math.max(state.count, 1));
+  const hasAnyPrice = shownList.some(p => p.price);
+  const openCount = shownList.filter(p => p.openNow === true).length;
+  const modeTag = (!state.images && !state.openrice && !state.social) ? "⚡ 快速版" : "🍽 完整版";
+  const cuisineTxt = [...state.cuisine].join("／") || "乜都得";
+
+  const whereText = meta.isGeo
+    ? (meta.textArea ? `你而家喺${meta.textArea}附近` : "根據你目前嘅 GPS 位置")
+    : `喺${meta.label}附近`;
+  const summaryText =
+    `${whereText}，幫你搵到 ${allPlaces.length} 間選擇，今次揀咗 ${shownList.length} 間` +
+    `${openCount === shownList.length ? "而家開緊、" : ""}步行範圍內嘅餐廳，${state.people === "1 人獨食" ? "一個人去食都方便" : state.people + "食都啱"}。` +
+    (!hasAnyPrice ? "價錢方面今次未有可靠價位資料，所以冇估人均消費。" : "");
+
+  const rerollLabel = allPlaces.length > 1
+    ? `🎲 唔啱心水，再抽一間（${heroIdx + 1}/${allPlaces.length}）`
+    : "🎲 再搵其他餐廳";
+
+  box.innerHTML =
+    `<div class="res-head"><h2>就食呢間啦</h2><span class="res-time">${esc(meta.timeText)}</span></div>` +
+    `<p class="res-sub">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 搵到 ${allPlaces.length} 間</p>` +
+    `<div class="summary-note">${esc(summaryText)}</div>` +
+    pickCardHTML(hero, true, hero.distMeters === minDist) +
+    `<div class="pick-actions">` +
+      `<button type="button" class="pick-reroll" id="rerollBtn">${esc(rerollLabel)}</button>` +
+      `<button type="button" class="pick-research" id="researchBtn">重新搜尋</button>` +
+    `</div>` +
+    `<div class="all-head">` +
+      `<h3>全部選擇</h3>` +
+      `<div class="sort-pills">` +
+        `<button type="button" class="pill${sort === "best" ? " active" : ""}" data-sort="best">最啱</button>` +
+        `<button type="button" class="pill${sort === "nearest" ? " active" : ""}" data-sort="nearest">最近</button>` +
+        `<button type="button" class="pill${sort === "rating" ? " active" : ""}" data-sort="rating">最高分</button>` +
+      `</div>` +
+    `</div>` +
+    shownList.map(p => pickCardHTML(p, false, p.distMeters === minDist)).join("");
+
+  $("rerollBtn").onclick = () => {
+    if (allPlaces.length <= 1) { $("searchBtn").click(); return; }
+    lastSearch.heroIdx = (lastSearch.heroIdx + 1) % allPlaces.length;
+    renderLiveResults();
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  $("researchBtn").onclick = () => $("searchBtn").click();
+  box.querySelectorAll("[data-sort]").forEach(btn => {
+    btn.onclick = () => { lastSearch.sort = btn.dataset.sort; renderLiveResults(); };
+  });
+}
+
+function renderLinkFallbackCards(lat, lng, label, textArea, banner, alertMsg) {
+  const box = $("results");
+  const angles = [
+    ["高評分", "最高評分"],
+    ["人氣推薦", "最多人推薦"],
+    ["", "就近精選"],
+    ["抵食", "性價比抵食"],
+    ["新開", "新開試新嘢"]
+  ];
+  const cuisineLabel = [...state.cuisine].filter(c => c !== "乜都得").join("／") || "餐廳";
+  const cards = [];
+  for (let i = 0; i < state.count; i++) {
+    const [angleQuery, angleTitle] = angles[i % angles.length];
+    const mapQ = queryText(state.locMode === "area" ? label : "", state.count > 1 ? angleQuery : "");
+    cards.push(cardHTML({
+      title: `${textArea ? textArea + "附近" : "你附近"} · ${cuisineLabel}${state.count > 1 ? "（" + angleTitle + "）" : ""}`,
+      mapQuery: mapQ,
+      textArea,
+      lat, lng,
+      address: `搜尋條件：${mapQ}` +
+        (state.rating ? ` · ${state.rating} 分以上` : "") +
+        (state.openNow ? "（入 Google Maps 記得開「營業中」）" : "")
+    }));
+  }
+  const alertHTML = alertMsg ? `<div class="error" role="alert" style="margin-bottom:12px">${esc(alertMsg)}</div>` : "";
+  box.innerHTML = alertHTML + `<div class="result-banner">${esc(banner)}</div>` + cards.join("") +
+    '<p class="hint">Google Maps 連結已直接鎖定你嘅 GPS 座標／所選地區，唔使任何 API key。</p>';
 }
 
 function saveRecent(label) {
@@ -630,11 +921,12 @@ $("clearRecent").onclick = () => { if (confirm("真係清除全部最近搵過�
 
 $("searchBtn").onclick = async () => {
   const box = $("results");
-  box.innerHTML = '<p class="hint center">🍜 搵緊餐廳…</p>';
+  box.innerHTML = '<p class="hint center">🍜 搵緊附近真實餐廳…</p>';
   try {
     let lat, lng, label, textArea, banner;
     const radiusLabel = state.radius >= 1000 ? (state.radius / 1000) + " 公里" : state.radius + " 米";
-    if (state.locMode === "geo") {
+    const isGeo = state.locMode === "geo";
+    if (isGeo) {
       const coords = state.coords || await requestGeo();
       ({ lat, lng } = coords);
       const inHK = coords.nearest && coords.nearest.distMeters <= 4000;
@@ -648,43 +940,44 @@ $("searchBtn").onclick = async () => {
       banner = `🚇 已用 ${label} 搜尋（半徑 ${radiusLabel}）`;
     }
     saveRecent(label + " · " + ([...state.cuisine].join("/") || "乜都得") + " · " + state.count + " 間");
-    if (API_KEY) {
-      const list = await placesSearch(lat, lng, state.locMode === "geo" ? "" : label);
-      box.innerHTML = `<div class="result-banner">${esc(banner)}</div>` + (list.length
-        ? list.map(cardHTML).join("")
-        : '<div class="error">搵唔到符合條件嘅餐廳，放寬距離／評分再試。</div>');
-    } else {
-      // Zero-API-key search-link mode: uses exact GPS coordinates on Google Maps + nearest HK area on OpenRice/Threads/IG
-      const angles = [
-        ["高評分", "最高評分"],
-        ["人氣推薦", "最多人推薦"],
-        ["", "就近精選"],
-        ["抵食", "性價比抵食"],
-        ["新開", "新開試新嘢"]
-      ];
-      const cuisineLabel = [...state.cuisine].filter(c => c !== "乜都得").join("／") || "餐廳";
-      const cards = [];
-      for (let i = 0; i < state.count; i++) {
-        const [angleQuery, angleTitle] = angles[i % angles.length];
-        const mapQ = queryText(state.locMode === "area" ? label : "", state.count > 1 ? angleQuery : "");
-        cards.push(cardHTML({
-          title: `${textArea ? textArea + "附近" : "你附近"} · ${cuisineLabel}${state.count > 1 ? "（" + angleTitle + "）" : ""}`,
-          mapQuery: mapQ,
-          textArea,
-          lat, lng,
-          address: `搜尋條件：${mapQ}` +
-            (state.rating ? ` · ${state.rating} 分以上` : "") +
-            (state.openNow ? "（入 Google Maps 記得開「營業中」）" : "")
-        }));
+
+    if (backendPlacesEnabled || API_KEY) {
+      try {
+        const raw = backendPlacesEnabled
+          ? await fetchPlacesFromBackend(lat, lng, isGeo ? textArea : label)
+          : await fetchPlacesDirect(lat, lng, isGeo ? textArea : label);
+        const list = normalizePlaces(raw, lat, lng, textArea);
+        if (!list.length) {
+          box.innerHTML = '<div class="error" role="alert">附近暫時搵唔到符合全部條件嘅餐廳，試下放寬步行距離、評分下限或者關咗「只睇開緊嘅」再試。</div>';
+        } else {
+          // Slight shuffle among top matches for the "random pick" feel while keeping high quality first
+          list.sort((a, b) => b.fitScore - a.fitScore);
+          const topPool = list.slice(0, Math.min(list.length, 6));
+          const heroPick = topPool[Math.floor(Math.random() * topPool.length)];
+          const ordered = [heroPick, ...list.filter(p => p !== heroPick)];
+          lastSearch = {
+            allPlaces: ordered,
+            heroIdx: 0,
+            sort: "best",
+            meta: { isGeo, label, textArea, timeText: formatHKTime(new Date()) }
+          };
+          renderLiveResults();
+        }
+      } catch (apiErr) {
+        // Surface Places API error visibly in role="alert" (no automatic retries) + keep link fallback usable
+        renderLinkFallbackCards(
+          lat, lng, label, textArea, banner,
+          `即時餐廳查詢暫時失敗（${apiErr.message}），已改用免 API key Google Maps 搜尋連結：`
+        );
       }
-      box.innerHTML = `<div class="result-banner">${esc(banner)}</div>` + cards.join("") +
-        '<p class="hint">Google Maps 連結已直接鎖定你嘅 GPS 座標／所選地區，唔使任何 API key。想喺頁內直接出餐廳相先需要加 Places API key（見 README）。</p>';
+    } else {
+      renderLinkFallbackCards(lat, lng, label, textArea, banner, "");
     }
     box.scrollIntoView({ behavior: "smooth" });
   } catch (e) {
     const isGeoErr = e && typeof e === "object" && e.title;
     const msg = isGeoErr ? `${e.title}：${e.detail}` : (e && e.message ? e.message : "搜尋失敗，請再試一次。");
-    box.innerHTML = `<div class="error">${esc(msg)}` +
+    box.innerHTML = `<div class="error" role="alert">${esc(msg)}` +
       `<div class="help-actions" style="margin-top:10px">` +
       `<button type="button" class="ghost accent" data-act="fallback">🚇 改揀地區／港鐵站</button>` +
       `<button type="button" class="ghost" data-act="retry">🔄 再試定位</button>` +
