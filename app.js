@@ -686,57 +686,157 @@ function buildReason(p, isClosest) {
   return bits.join("，") + "。";
 }
 
+function randFloat() {
+  if (window.crypto && window.crypto.getRandomValues) {
+    const u = new Uint32Array(1);
+    window.crypto.getRandomValues(u);
+    return u[0] / 4294967296;
+  }
+  return Math.random();
+}
+
+function fisherYates(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(randFloat() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function placeUid(p) {
+  return p.id || `${(p.name || "").trim().toLowerCase()}|${(p.address || "").trim().toLowerCase()}`;
+}
+
+// Persistent anti-repetition memory (stores last 20 shown hero/featured restaurant IDs in localStorage)
+function getRecentShownIds() {
+  const arr = store.get("recentShownIds", []);
+  return Array.isArray(arr) ? arr : [];
+}
+function recordShownId(id) {
+  if (!id) return;
+  const arr = getRecentShownIds().filter(x => x !== id);
+  arr.unshift(id);
+  store.set("recentShownIds", arr.slice(0, 20));
+}
+
+// Weighted random draw without replacement across the full eligible pool (gentle weights so hidden gems surface too)
+function weightedSampleOne(candidates, prevCategory) {
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const shuffled = fisherYates(candidates);
+  const weights = shuffled.map(p => {
+    // Gentle weight curve (1.0 - 2.6): rewards quality/proximity without starving lower-review local spots
+    const ratingBoost = p.rating ? Math.max(0, (p.rating - 3.0) * 0.45) : 0.35;
+    const distBoost = p.distMeters != null ? Math.max(0, 0.65 - p.distMeters / Math.max(state.radius * 1.4, 800)) : 0.25;
+    const budgetBoost = budgetMatches(p.priceLevel) > 0 ? 0.35 : 0;
+    const catDiversityBoost = (prevCategory && p.category && p.category !== prevCategory) ? 0.45 : 0;
+    return Math.max(0.5, 1.0 + ratingBoost + distBoost + budgetBoost + catDiversityBoost);
+  });
+  const total = weights.reduce((s, w) => s + w, 0);
+  let r = randFloat() * total;
+  for (let i = 0; i < shuffled.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return shuffled[i];
+  }
+  return shuffled[shuffled.length - 1];
+}
+
+// Build a cuisine-diverse selection of `count` restaurants from the full pool (favoring unseen places & distinct categories)
+function buildDiverseBatch(pool, hero, count, recentSet) {
+  const target = Math.max(count, 1);
+  const others = pool.filter(p => placeUid(p) !== placeUid(hero));
+  const fresh = fisherYates(others.filter(p => !recentSet.has(placeUid(p))));
+  const older = fisherYates(others.filter(p => recentSet.has(placeUid(p))));
+  const orderedCandidates = [...fresh, ...older];
+
+  const picked = [];
+  const usedCats = new Set(hero && hero.category ? [hero.category] : []);
+
+  // Pass 1: maximize cuisine/category diversity (one per distinct category first)
+  for (const p of orderedCandidates) {
+    if (picked.length >= target) break;
+    if (!usedCats.has(p.category)) {
+      picked.push(p);
+      usedCats.add(p.category);
+    }
+  }
+  // Pass 2: if more slots remain than distinct categories, fill from remaining shuffled candidates
+  for (const p of orderedCandidates) {
+    if (picked.length >= target) break;
+    if (!picked.includes(p)) picked.push(p);
+  }
+  // Include hero in the batch when count === 1 or if pool is tiny
+  if (picked.length < target && hero) picked.unshift(hero);
+  return picked.slice(0, target);
+}
+
 function normalizePlaces(rawList, originLat, originLng, fallbackArea) {
   const excludes = [...state.exclude].map(s => s.toLowerCase());
-  return rawList
-    .map(p => {
-      const distMeters = (p.lat != null && p.lng != null)
-        ? distanceMeters(originLat, originLng, p.lat, p.lng) : null;
-      const walkMins = distMeters != null ? Math.max(1, Math.round(distMeters / 75)) : null;
-      const near = (p.lat != null && p.lng != null) ? findNearestArea(p.lat, p.lng) : null;
-      const areaLabel = (near && near.distMeters <= 3500) ? near.area.name : (fallbackArea || "");
-      const priceMatch = budgetMatches(p.priceLevel);
-      const hasCJK = /[\u4e00-\u9fff]/.test(p.name || "");
-      const fitScore =
-        (p.openNow === true ? 25 : 0) +
-        (p.rating ? p.rating * 10 : 35) +
-        Math.min(15, Math.log10((p.reviews || 0) + 1) * 5) +
-        (distMeters != null ? Math.max(0, 30 - distMeters / 60) : 0) +
-        priceMatch * 12 +
-        (hasCJK ? 4 : 0);
-      return {
-        ...p,
-        price: PRICE_SYMBOL[p.priceLevel] || "",
-        distMeters,
-        walkMins,
-        areaLabel,
-        todayHours: getTodayHours(p.weekdayDescriptions),
-        fitScore
-      };
-    })
-    .filter(p => {
-      if (!p.name) return false;
-      if (state.rating && (p.rating || 0) < state.rating) return false;
-      if (p.distMeters != null && p.distMeters > Math.max(state.radius * 1.6, 2000)) return false;
-      if (excludes.length) {
-        const hay = (p.name + " " + p.category + " " + p.address).toLowerCase();
-        if (excludes.some(ex => hay.includes(ex))) return false;
-      }
-      return true;
-    });
+  const dedup = new Map();
+  for (const raw of rawList) {
+    if (!raw || !raw.name) continue;
+    const distMeters = (raw.lat != null && raw.lng != null)
+      ? distanceMeters(originLat, originLng, raw.lat, raw.lng) : null;
+    const walkMins = distMeters != null ? Math.max(1, Math.round(distMeters / 75)) : null;
+    const near = (raw.lat != null && raw.lng != null) ? findNearestArea(raw.lat, raw.lng) : null;
+    const areaLabel = (near && near.distMeters <= 3500) ? near.area.name : (fallbackArea || "");
+    const priceMatch = budgetMatches(raw.priceLevel);
+    const hasCJK = /[\u4e00-\u9fff]/.test(raw.name || "");
+    const fitScore =
+      (raw.openNow === true ? 25 : 0) +
+      (raw.rating ? raw.rating * 10 : 35) +
+      Math.min(15, Math.log10((raw.reviews || 0) + 1) * 5) +
+      (distMeters != null ? Math.max(0, 30 - distMeters / 60) : 0) +
+      priceMatch * 12 +
+      (hasCJK ? 4 : 0);
+    const p = {
+      ...raw,
+      price: PRICE_SYMBOL[raw.priceLevel] || "",
+      distMeters,
+      walkMins,
+      areaLabel,
+      todayHours: getTodayHours(raw.weekdayDescriptions),
+      fitScore
+    };
+    if (state.openNow && p.openNow === false) continue;
+    if (state.rating && (p.rating || 0) < state.rating) continue;
+    if (excludes.length) {
+      const hay = (p.name + " " + p.category + " " + p.address).toLowerCase();
+      if (excludes.some(ex => hay.includes(ex))) continue;
+    }
+    const uid = placeUid(p);
+    if (!dedup.has(uid)) dedup.set(uid, p);
+  }
+
+  const allValid = [...dedup.values()];
+  // Strictly respect user's chosen walking distance first
+  const withinStrict = allValid.filter(p => p.distMeters == null || p.distMeters <= state.radius);
+  if (withinStrict.length >= Math.min(state.count, 3) || withinStrict.length === allValid.length) {
+    return { places: withinStrict, radiusExpandedTo: 0 };
+  }
+  // Only widen if strict radius had too few matches, and explicitly report the expanded radius
+  const relaxedLimit = Math.round(state.radius * 1.5);
+  const withinRelaxed = allValid.filter(p => p.distMeters == null || p.distMeters <= relaxedLimit);
+  return {
+    places: withinRelaxed.length ? withinRelaxed : withinStrict,
+    radiusExpandedTo: withinRelaxed.length > withinStrict.length ? relaxedLimit : 0
+  };
 }
 
 async function fetchPlacesFromBackend(lat, lng, placeName) {
+  const selectedCuisines = [...state.cuisine].filter(c => c !== "乜都得");
   const resp = await fetch("/api/places/search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       query: placesQueryText(placeName),
+      placeName,
+      cuisines: selectedCuisines,
       lat, lng,
       radiusMeters: state.radius,
       openNow: state.openNow,
-      includePhotos: state.images,
-      maxResultCount: 15
+      includePhotos: state.images
     })
   });
   const data = await resp.json().catch(() => ({}));
@@ -764,7 +864,7 @@ async function fetchPlacesDirect(lat, lng, placeName) {
     },
     body: JSON.stringify({
       textQuery: placesQueryText(placeName), languageCode: "zh-HK", regionCode: "HK",
-      pageSize: 15,
+      pageSize: 20,
       locationBias: { circle: { center: { latitude: lat, longitude: lng }, radius: state.radius } },
       ...(state.openNow ? { openNow: true } : {})
     })
@@ -928,46 +1028,94 @@ function pickCardHTML(p, isHero, isClosest) {
   `</article>`;
 }
 
+function drawNextHero(searchState) {
+  const { allPlaces, sessionSeen, hero } = searchState;
+  const currentId = hero ? placeUid(hero) : "";
+  const prevCategory = hero ? hero.category : "";
+  const recentIds = new Set(getRecentShownIds());
+
+  // Priority 1: never shown in this session AND not in recent localStorage history
+  let eligible = allPlaces.filter(p => {
+    const uid = placeUid(p);
+    return uid !== currentId && !sessionSeen.has(uid) && !recentIds.has(uid);
+  });
+  // Priority 2: never shown in this session (even if shown in an older session)
+  if (!eligible.length) {
+    eligible = allPlaces.filter(p => {
+      const uid = placeUid(p);
+      return uid !== currentId && !sessionSeen.has(uid);
+    });
+  }
+  // Priority 3: exhausted full pool in this session — reset session cycle, still avoid repeating current/last 2 picks
+  if (!eligible.length && allPlaces.length > 1) {
+    sessionSeen.clear();
+    if (currentId) sessionSeen.add(currentId);
+    const veryRecent = new Set(getRecentShownIds().slice(0, Math.min(3, allPlaces.length - 1)));
+    eligible = allPlaces.filter(p => {
+      const uid = placeUid(p);
+      return uid !== currentId && !veryRecent.has(uid);
+    });
+    if (!eligible.length) eligible = allPlaces.filter(p => placeUid(p) !== currentId);
+  }
+
+  const next = weightedSampleOne(eligible, prevCategory) || allPlaces[0];
+  const nextUid = placeUid(next);
+  sessionSeen.add(nextUid);
+  recordShownId(nextUid);
+  searchState.hero = next;
+  searchState.drawCount = (searchState.drawCount || 0) + 1;
+  // Refresh the diverse "最啱" batch around the new hero without duplicating the hero
+  searchState.diverseBatch = buildDiverseBatch(allPlaces, next, state.count, new Set([...recentIds, ...sessionSeen]));
+}
+
 function renderLiveResults() {
   if (!lastSearch) return;
   const box = $("results");
-  const { allPlaces, heroIdx, sort, meta } = lastSearch;
-  const hero = allPlaces[heroIdx] || allPlaces[0];
+  const { allPlaces, hero, diverseBatch, sort, meta, sessionSeen } = lastSearch;
   const minDist = Math.min(...allPlaces.map(p => p.distMeters != null ? p.distMeters : Infinity));
 
-  const sorted = [...allPlaces];
+  let shownList;
   if (sort === "nearest") {
-    sorted.sort((a, b) => (a.distMeters ?? 9e9) - (b.distMeters ?? 9e9));
+    shownList = [...allPlaces]
+      .sort((a, b) => (a.distMeters ?? 9e9) - (b.distMeters ?? 9e9))
+      .slice(0, Math.max(state.count, 1));
   } else if (sort === "rating") {
-    sorted.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviews ?? 0) - (a.reviews ?? 0));
+    shownList = [...allPlaces]
+      .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviews ?? 0) - (a.reviews ?? 0))
+      .slice(0, Math.max(state.count, 1));
   } else {
-    sorted.sort((a, b) => b.fitScore - a.fitScore);
+    shownList = diverseBatch && diverseBatch.length ? diverseBatch : allPlaces.slice(0, Math.max(state.count, 1));
   }
-  const shownList = sorted.slice(0, Math.max(state.count, 1));
-  const hasAnyPrice = shownList.some(p => p.price);
+
+  const hasAnyPrice = [hero, ...shownList].some(p => p && p.price);
   const openCount = shownList.filter(p => p.openNow === true).length;
   const modeTag = (!state.images && !state.openrice && !state.social) ? "⚡ 快速版" : "🍽 完整版";
   const cuisineTxt = [...state.cuisine].join("／") || "乜都得";
+  const distinctCats = new Set(allPlaces.map(p => p.category)).size;
 
   const whereText = meta.isGeo
     ? (meta.textArea ? `你而家喺${meta.textArea}附近` : "根據你目前嘅 GPS 位置")
     : `喺${meta.label}附近`;
+  const radiusNote = meta.radiusExpandedTo
+    ? `（原設定半徑內選擇較少，已放寬至 ${formatDist(meta.radiusExpandedTo)}）`
+    : "";
   const summaryText =
-    `${whereText}，幫你搵到 ${allPlaces.length} 間選擇，今次揀咗 ${shownList.length} 間` +
-    `${openCount === shownList.length ? "而家開緊、" : ""}步行範圍內嘅餐廳，${state.people === "1 人獨食" ? "一個人去食都方便" : state.people + "食都啱"}。` +
+    `${whereText}搵到 ${allPlaces.length} 間候選餐廳（涵蓋 ${distinctCats} 類菜式）${radiusNote}，` +
+    `今次隨機抽出唔同選擇${openCount === shownList.length ? "而且全部開緊" : ""}，${state.people === "1 人獨食" ? "一個人去食都方便" : state.people + "食都啱"}。` +
     (!hasAnyPrice ? "價錢方面今次未有可靠價位資料，所以冇估人均消費。" : "");
 
   const photoReloadNote = state.images && !meta.withPhotos
     ? '<p class="result-banner">🖼 已開啟「餐廳圖片」— 上次搜尋為咗慳流量冇預載相片，撳「重新搜尋」即會載入實景相片。</p>'
     : "";
 
+  const seenCount = Math.min(sessionSeen.size, allPlaces.length);
   const rerollLabel = allPlaces.length > 1
-    ? `🎲 唔啱心水，再抽一間（${heroIdx + 1}/${allPlaces.length}）`
+    ? `🎲 唔啱心水，再抽一間（已睇 ${seenCount}/${allPlaces.length} 間）`
     : "🎲 再搵其他餐廳";
 
   box.innerHTML = `<div class="results-fade">` +
     `<div class="res-head"><h2>就食呢間啦</h2><span class="res-time">${esc(meta.timeText)}</span></div>` +
-    `<p class="res-sub">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 搵到 ${allPlaces.length} 間</p>` +
+    `<p class="res-sub">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 候選池 ${allPlaces.length} 間</p>` +
     `<div class="summary-note">${esc(summaryText)}</div>` +
     photoReloadNote +
     pickCardHTML(hero, true, hero.distMeters === minDist) +
@@ -988,7 +1136,7 @@ function renderLiveResults() {
 
   $("rerollBtn").onclick = () => {
     if (allPlaces.length <= 1) { $("searchBtn").click(); return; }
-    lastSearch.heroIdx = (lastSearch.heroIdx + 1) % allPlaces.length;
+    drawNextHero(lastSearch);
     renderLiveResults();
     box.scrollIntoView({ behavior: "smooth", block: "start" });
   };
@@ -1039,11 +1187,11 @@ function renderRecent() {
   el.innerHTML = recent.length ? "" : '<span class="hint">未有紀錄</span>';
   recent.forEach(r => { const s = document.createElement("span"); s.className = "tag"; s.textContent = r.label; el.appendChild(s); });
 }
-$("clearRecent").onclick = () => { if (confirm("真係清除全部最近搵過紀錄？")) { store.set("recent", []); renderRecent(); } };
+$("clearRecent").onclick = () => { if (confirm("真係清除全部最近搵過紀錄？")) { store.set("recent", []); store.set("recentShownIds", []); renderRecent(); } };
 
 $("searchBtn").onclick = async () => {
   const box = $("results");
-  box.innerHTML = '<div class="loading-box">🍜 搵緊附近真實餐廳…</div>';
+  box.innerHTML = '<div class="loading-box">🍜 搵緊附近真實餐廳（擴大候選池中）…</div>';
   try {
     let lat, lng, label, textArea, banner;
     const radiusLabel = state.radius >= 1000 ? (state.radius / 1000) + " 公里" : state.radius + " 米";
@@ -1068,21 +1216,21 @@ $("searchBtn").onclick = async () => {
         const raw = backendPlacesEnabled
           ? await fetchPlacesFromBackend(lat, lng, isGeo ? textArea : label)
           : await fetchPlacesDirect(lat, lng, isGeo ? textArea : label);
-        const list = normalizePlaces(raw, lat, lng, textArea);
+        const { places: list, radiusExpandedTo } = normalizePlaces(raw, lat, lng, textArea);
         if (!list.length) {
           box.innerHTML = '<div class="error" role="alert">附近暫時搵唔到符合全部條件嘅餐廳，試下放寬步行距離、評分下限或者關咗「只睇開緊嘅」再試。</div>';
         } else {
-          // Slight shuffle among top matches for the "random pick" feel while keeping high quality first
-          list.sort((a, b) => b.fitScore - a.fitScore);
-          const topPool = list.slice(0, Math.min(list.length, 6));
-          const heroPick = topPool[Math.floor(Math.random() * topPool.length)];
-          const ordered = [heroPick, ...list.filter(p => p !== heroPick)];
+          const prevHero = lastSearch && lastSearch.hero ? lastSearch.hero : null;
           lastSearch = {
-            allPlaces: ordered,
-            heroIdx: 0,
+            allPlaces: fisherYates(list),
+            hero: prevHero,
+            diverseBatch: [],
+            sessionSeen: new Set(),
+            drawCount: 0,
             sort: "best",
-            meta: { isGeo, label, textArea, timeText: formatHKTime(new Date()), withPhotos: state.images }
+            meta: { isGeo, label, textArea, timeText: formatHKTime(new Date()), withPhotos: state.images, radiusExpandedTo }
           };
+          drawNextHero(lastSearch);
           renderLiveResults();
         }
       } catch (apiErr) {
