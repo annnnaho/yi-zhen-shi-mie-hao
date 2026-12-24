@@ -31,8 +31,6 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
 
-html { scroll-behavior: smooth; }
-
 body {
   margin: 0;
   font-family: var(--font);
@@ -1030,6 +1028,18 @@ select:focus, input[type="text"]:focus {
   padding: 5px 12px;
   font-size: 13px;
   font-weight: 500;
+}
+
+.cycle-reset-banner {
+  background: var(--amber-soft);
+  border: 1px solid #f2d08a;
+  color: #664207;
+  border-radius: 14px;
+  padding: 11px 14px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  margin-bottom: 14px;
 }
 
 footer {
