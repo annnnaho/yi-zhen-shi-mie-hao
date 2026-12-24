@@ -404,6 +404,88 @@ async function handleSocialSearch(req, res) {
   return sendJson(res, 200, payload);
 }
 
+// In-memory TTL cache for direct OpenRice restaurant URL resolution (60 min TTL, max 400 entries)
+const OPENRICE_CACHE = new Map();
+const OPENRICE_CACHE_TTL = 60 * 60 * 1000;
+
+function canonicalizeOpenRiceRestaurantUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || "")); } catch { return ""; }
+  const host = u.hostname.toLowerCase();
+  if (host !== "openrice.com" && !host.endsWith(".openrice.com")) return "";
+  const m = u.pathname.match(/^\/(?:zh|en)\/hongkong\/(r-[^/?#\s]+-r\d+)(?:\/|$)/i);
+  if (!m) return "";
+  return `https://www.openrice.com/zh/hongkong/${m[1]}`;
+}
+
+async function handleOpenRiceResolve(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    return sendJson(res, err.statusCode || 400, { error: err.message });
+  }
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const rawArea = typeof body.area === "string" ? body.area.trim().slice(0, 60) : "";
+  const area = rawArea.split(/[\/／]+/)[0].trim();
+  if (!name || name.length > 120) {
+    return sendJson(res, 400, { error: "缺少餐廳名稱（1–120 字）。" });
+  }
+
+  const coreName = extractCoreName(name);
+  const cacheKey = `${coreName.toLowerCase()}|${area.toLowerCase()}`;
+  const cached = OPENRICE_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.at < OPENRICE_CACHE_TTL) {
+    return sendJson(res, 200, cached.payload);
+  }
+
+  const q = `site:openrice.com/zh/hongkong/r- "${coreName}" ${area || "香港"}`.trim();
+  const providers = [];
+  if ((process.env.BRAVE_SEARCH_API_KEY || "").trim()) {
+    providers.push(["brave", () => searchViaBrave(q)]);
+  }
+  providers.push(["firecrawl_keyless", () => searchViaFirecrawl(q, 6)]);
+  providers.push(["exa_free_mcp", () => searchViaExaMcp(q, 5)]);
+
+  let rawResults = [];
+  let source = "";
+  for (const [providerName, fn] of providers) {
+    try {
+      rawResults = await fn();
+      source = providerName;
+      break;
+    } catch {
+      // Fall through cleanly to next legitimate public index provider
+    }
+  }
+
+  let matchedUrl = "";
+  const normArea = normalizeMatchText(area);
+  for (const r of rawResults) {
+    const canon = canonicalizeOpenRiceRestaurantUrl(r.url);
+    if (!canon) continue;
+    if (!matchesRestaurant(coreName, name, area, r.title, r.snippet, canon)) continue;
+    // Prefer exact area match when multiple branches exist
+    if (!matchedUrl) matchedUrl = canon;
+    if (normArea.length >= 2 && normalizeMatchText(`${r.title} ${r.snippet} ${decodeURIComponentSafe(canon)}`).includes(normArea)) {
+      matchedUrl = canon;
+      break;
+    }
+  }
+
+  const payload = {
+    found: Boolean(matchedUrl),
+    url: matchedUrl,
+    source: source || "unavailable"
+  };
+
+  if (source) {
+    if (OPENRICE_CACHE.size >= 400) OPENRICE_CACHE.clear();
+    OPENRICE_CACHE.set(cacheKey, { at: Date.now(), payload });
+  }
+  return sendJson(res, 200, payload);
+}
+
 // Fresh, cache-free Places candidate pool builder using crypto-randomized multi-center Nearby + Text + Wave-2 pagination
 const HK_CUISINE_SLICES = [
   "茶餐廳 冰室 茶記",
@@ -898,7 +980,8 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, {
       placesEnabled: Boolean((process.env.GOOGLE_MAPS_API_KEY || "").trim()),
       socialIndexEnabled: true,
-      version: "20261224c"
+      openRiceResolveEnabled: true,
+      version: "20261224d"
     });
   }
   if (pathname === "/api/places/search" && req.method === "POST") {
@@ -909,6 +992,9 @@ const server = http.createServer((req, res) => {
   }
   if (pathname === "/api/social/search" && req.method === "POST") {
     return handleSocialSearch(req, res);
+  }
+  if (pathname === "/api/openrice/resolve" && req.method === "POST") {
+    return handleOpenRiceResolve(req, res);
   }
   if (pathname === "/favicon.ico" && (req.method === "GET" || req.method === "HEAD")) {
     res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400" });

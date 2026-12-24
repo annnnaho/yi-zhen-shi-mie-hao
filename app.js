@@ -1,5 +1,5 @@
 "use strict";
-const APP_VERSION = "20261224c";
+const APP_VERSION = "20261224d";
 window.APP_VERSION = APP_VERSION;
 const $ = id => document.getElementById(id);
 const enc = encodeURIComponent;
@@ -578,48 +578,157 @@ function placesQueryText(placeName) {
   return [placeName || "", cuisine || "餐廳"].filter(Boolean).join(" ").trim();
 }
 
+function cleanAreaForOpenRice(textArea, address) {
+  const raw = String(textArea || "").split(/[\/／]+/)[0].trim();
+  if (raw) return raw;
+  const addr = String(address || "");
+  if (addr) {
+    const matched = AREAS.find(a => addr.includes(a.name.split(/[\/／]+/)[0]));
+    if (matched) return matched.name.split(/[\/／]+/)[0];
+  }
+  return "";
+}
+
+function isSafeOpenRiceUrl(raw) {
+  if (!raw || typeof raw !== "string") return false;
+  try {
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    return u.protocol === "https:" &&
+      (host === "www.openrice.com" || host === "openrice.com") &&
+      u.pathname.startsWith("/zh/hongkong/");
+  } catch {
+    return false;
+  }
+}
+
+function buildOpenRiceSearchUrl({ restaurantName, textArea, address, mapQuery }) {
+  const cleanRestName = restaurantName
+    ? String(restaurantName).replace(/\s*[\(（][^)）]{1,28}[\)）]\s*$/g, "").trim() || String(restaurantName).trim()
+    : "";
+  const cleanWhere = cleanAreaForOpenRice(textArea, address);
+  const what = cleanRestName || String(mapQuery || "").trim() || queryText(cleanWhere || "香港") || "餐廳";
+  const u = new URL("https://www.openrice.com/zh/hongkong/restaurants");
+  u.searchParams.set("what", what);
+  if (cleanWhere) u.searchParams.set("where", cleanWhere);
+  return u.toString();
+}
+
+function openRiceKey(name, area) {
+  return `${String(name || "").trim().toLowerCase()}|${String(area || "").trim().toLowerCase()}`;
+}
+
+const openRiceCache = new Map(); // key -> { found, url }
+const openRiceInFlight = new Map(); // key -> Promise
+
+function fetchOpenRiceDirectUrl(name, area) {
+  const key = openRiceKey(name, area);
+  if (openRiceCache.has(key)) return Promise.resolve(openRiceCache.get(key));
+  if (openRiceInFlight.has(key)) return openRiceInFlight.get(key);
+  const prom = fetch("/api/openrice/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, area: area || "" })
+  })
+    .then(resp => resp.ok ? resp.json() : { found: false, url: "" })
+    .catch(() => ({ found: false, url: "" }))
+    .then(data => {
+      const validUrl = data && data.found && isSafeOpenRiceUrl(data.url) ? data.url : "";
+      const out = { found: Boolean(validUrl), url: validUrl };
+      openRiceCache.set(key, out);
+      return out;
+    })
+    .finally(() => { openRiceInFlight.delete(key); });
+  openRiceInFlight.set(key, prom);
+  return prom;
+}
+
+function hydrateOpenRiceLinks(container) {
+  if (!state.openrice || !backendPlacesEnabled) return; // Truly skip when OpenRice toggle is OFF
+  container.querySelectorAll("a.openrice-link[data-or-key]").forEach(a => {
+    if (a.dataset.orResolved === "restaurant") return;
+    const key = a.dataset.orKey || "";
+    const name = a.dataset.orName || "";
+    const area = a.dataset.orArea || "";
+    if (!name) return;
+    const apply = res => {
+      if (!a.isConnected) return;
+      if (res && res.found && isSafeOpenRiceUrl(res.url)) {
+        a.href = res.url;
+        a.dataset.orResolved = "restaurant";
+        a.title = "直接開啟 OpenRice 餐廳專頁";
+      }
+    };
+    if (openRiceCache.has(key)) {
+      apply(openRiceCache.get(key));
+      return;
+    }
+    fetchOpenRiceDirectUrl(name, area).then(apply);
+  });
+}
+
 function buildLinks(opts) {
-  const { restaurantName, mapQuery, textArea, lat, lng, googleMapsUri, phone } = opts;
+  const { restaurantName, mapQuery, textArea, address, lat, lng, googleMapsUri, phone, openRiceUrl } = opts;
   const links = [];
   if (phone) {
     const telHref = "tel:" + phone.replace(/[^\d+]/g, "");
-    links.push(["📞 打電話", telHref, false]);
+    links.push({ text: "📞 打電話", href: telHref, blank: false });
   }
   if (googleMapsUri) {
-    links.push(["🧭 Google Maps", googleMapsUri, true]);
+    links.push({ text: "🧭 Google Maps", href: googleMapsUri, blank: true });
   } else if (restaurantName) {
     const q = restaurantName + (textArea ? " " + textArea : "");
-    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(q), true]);
+    links.push({ text: "🧭 Google Maps", href: "https://www.google.com/maps/search/?api=1&query=" + enc(q), blank: true });
   } else if (lat != null && lng != null) {
     const z = zoomForRadius(state.radius);
     const cleanQuery = mapQuery.replace(/[\/／]+/g, " ").trim() || "餐廳";
-    links.push(["🧭 Google Maps", `https://www.google.com/maps/search/${enc(cleanQuery)}/@${lat.toFixed(6)},${lng.toFixed(6)},${z}z`, true]);
+    links.push({ text: "🧭 Google Maps", href: `https://www.google.com/maps/search/${enc(cleanQuery)}/@${lat.toFixed(6)},${lng.toFixed(6)},${z}z`, blank: true });
   } else {
-    links.push(["🧭 Google Maps", "https://www.google.com/maps/search/?api=1&query=" + enc(mapQuery), true]);
+    links.push({ text: "🧭 Google Maps", href: "https://www.google.com/maps/search/?api=1&query=" + enc(mapQuery), blank: true });
   }
-  const cleanRestName = restaurantName
-    ? restaurantName.replace(/\s*[\(（][^)）]{1,24}[\)）]\s*$/g, "").trim() || restaurantName : "";
-  const openRiceTarget = restaurantName
-    ? [cleanRestName, textArea].filter(Boolean).join(" ")
-    : queryText(textArea || "香港");
   if (state.openrice) {
-    links.push(["🍚 OpenRice", "https://www.openrice.com/zh/hongkong/restaurants?what=" + enc(openRiceTarget), true]);
+    const cleanWhere = cleanAreaForOpenRice(textArea, address);
+    const key = restaurantName ? openRiceKey(restaurantName, cleanWhere) : "";
+    const cached = key ? openRiceCache.get(key) : null;
+    const resolvedDirect = isSafeOpenRiceUrl(openRiceUrl)
+      ? openRiceUrl
+      : (cached && cached.found && isSafeOpenRiceUrl(cached.url) ? cached.url : "");
+    const finalOpenRiceHref = resolvedDirect || buildOpenRiceSearchUrl({ restaurantName, textArea, address, mapQuery });
+    links.push({
+      text: "🍚 OpenRice",
+      href: finalOpenRiceHref,
+      blank: true,
+      cls: "openrice-link",
+      attrs: restaurantName
+        ? ` data-or-key="${esc(key)}" data-or-name="${esc(restaurantName)}" data-or-area="${esc(cleanWhere)}" data-or-resolved="${resolvedDirect ? "restaurant" : "search"}"`
+        : ' data-or-resolved="search"'
+    });
   }
   if (state.social) {
     const keyword = restaurantName || [textArea || "香港", [...state.cuisine].filter(c => c !== "乜都得")[0] || "餐廳"].filter(Boolean).join(" ");
-    links.push(["🧵 Threads", "https://www.threads.net/search?q=" + enc(keyword + " 推薦"), true]);
-    links.push(["📸 IG", "https://www.instagram.com/explore/search/keyword/?q=" + enc(keyword + " 美食"), true]);
+    links.push({ text: "🧵 Threads", href: "https://www.threads.net/search?q=" + enc(keyword + " 推薦"), blank: true });
+    links.push({ text: "📸 IG", href: "https://www.instagram.com/explore/search/keyword/?q=" + enc(keyword + " 美食"), blank: true });
   }
   return links;
 }
 
+function renderLinksHTML(links) {
+  return links.map(l => {
+    const cls = l.cls ? ` class="${esc(l.cls)}"` : "";
+    const targetRel = l.blank ? ' target="_blank" rel="noopener noreferrer"' : "";
+    const extra = l.attrs || "";
+    return `<a${cls} href="${esc(l.href)}"${targetRel}${extra}>${l.text}</a>`;
+  }).join("");
+}
+
 function cardHTML(r) {
-  const links = buildLinks({
+  const links = renderLinksHTML(buildLinks({
     restaurantName: r.restaurantName || "",
     mapQuery: r.mapQuery || queryText(r.place),
     textArea: r.textArea || r.place || "",
+    address: r.address || "",
     lat: r.lat, lng: r.lng
-  }).map(([t, u, blank]) => `<a href="${esc(u)}"${blank ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`).join("");
+  }));
   const img = state.images && r.photo ? `<img src="${esc(r.photo)}" alt="${esc(r.title)} 圖片預覽" loading="lazy">` : "";
   const meta = [
     r.rating ? "⭐ " + r.rating + (r.reviews ? " (" + r.reviews + " 則評論)" : "") : "",
@@ -1027,7 +1136,7 @@ function socialPanelContentHTML(data) {
         `<span class="social-plat">${esc(platLabel)}</span>` +
         sentBadge +
       `</div>` +
-      `<a class="social-item-title" href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)} ↗</a>` +
+      `<a class="social-item-title" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.title)} ↗</a>` +
       (it.snippet ? `<p class="social-item-snip">${esc(it.snippet)}</p>` : "") +
     `</div>`;
   }).join("");
@@ -1089,13 +1198,14 @@ function pickCardHTML(p, isHero, isClosest) {
   const prevSocial = state.social;
   // Never show bare generic Threads/IG search links on live restaurant cards
   state.social = false;
-  const links = buildLinks({
+  const links = renderLinksHTML(buildLinks({
     restaurantName: p.name,
     textArea: p.areaLabel || "",
+    address: p.address || "",
     lat: p.lat, lng: p.lng,
     googleMapsUri: p.googleMapsUri,
     phone: p.phone
-  }).map(([t, u, blank]) => `<a href="${esc(u)}"${blank ? ' target="_blank" rel="noopener"' : ""}>${t}</a>`).join("");
+  }));
   state.social = prevSocial;
 
   let socialSlotHTML = "";
@@ -1293,6 +1403,7 @@ function renderLiveResults() {
     btn.onclick = () => { lastSearch.sort = btn.dataset.sort; renderLiveResults(); };
   });
   hydrateSocialPanels(box);
+  hydrateOpenRiceLinks(box);
 }
 
 function renderLinkFallbackCards(lat, lng, label, textArea, banner, alertMsg) {
