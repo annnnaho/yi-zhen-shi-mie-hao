@@ -1,0 +1,25 @@
+*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang HK","Microsoft JhengHei",sans-serif;background:#eef4f1;color:#17202a}
+.card{max-width:720px;margin:0 auto;padding:20px 18px 40px;background:#fff;min-height:100vh}
+@media(min-width:760px){.card{margin:24px auto;border-radius:24px;min-height:auto;box-shadow:0 8px 32px rgba(0,0,0,.08)}}
+h1{text-align:center;margin:8px 0}h2{font-size:17px;margin:0 0 10px}section{margin:22px 0}
+.intro{color:#435468;line-height:1.6}.note{background:#fff7e0;border:1px solid #f0d48a;border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.5}
+.row{display:flex;align-items:center}.between{justify-content:space-between}.gap{gap:8px;margin-top:10px}
+.hint{color:#6b7a89;font-size:13px}.center{text-align:center}.sr{position:absolute;left:-9999px}
+.pills{display:flex;flex-wrap:wrap;gap:8px}
+.pill,.ghost,.toggle{border:1px solid #cbd6df;background:#fff;border-radius:999px;padding:9px 14px;font-size:15px;cursor:pointer}
+.pill.active{background:#14202e;color:#fff;border-color:#14202e}
+.toggle.on{background:#e7f6ee;border-color:#39a36b}
+.linkbtn{border:0;background:none;color:#1769aa;cursor:pointer;font-size:14px;padding:4px}
+select,input[type=text]{width:100%;padding:11px;border:1px solid #cbd6df;border-radius:12px;font-size:16px;background:#fff}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}@media(max-width:560px){.grid2{grid-template-columns:1fr}}
+.toggles{display:grid;gap:8px;margin-top:10px}.toggle{text-align:left;border-radius:14px}
+.primary{width:100%;border:0;border-radius:16px;background:#14202e;color:#fff;font-size:19px;font-weight:700;padding:16px;cursor:pointer}
+.editor{border:1px dashed #b9c7d2;border-radius:14px;padding:12px;margin-top:10px;display:grid;gap:8px}
+.editor .row{gap:8px}.editor input{flex:1}
+.result{border:1px solid #dbe4ea;border-radius:18px;padding:14px;margin:12px 0}
+.result img{width:100%;max-height:240px;object-fit:cover;border-radius:12px}
+.result h3{margin:6px 0}.links{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.links a{text-decoration:none;border:1px solid #cbd6df;border-radius:999px;padding:8px 12px;color:#14202e;font-size:14px}
+.tag{display:inline-block;background:#eef4f1;border-radius:999px;padding:3px 9px;font-size:12px;margin-right:6px}
+.error{background:#ffecec;border:1px solid #f2b8b8;border-radius:12px;padding:12px;line-height:1.6}
+footer{color:#6b7a89;font-size:13px;line-height:1.6;border-top:1px solid #e4ebef;margin-top:28px;padding-top:14px}

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一陣食咩好</title>
+<meta name="description" content="香港版餐廳隨機揀：定位／地區／港鐵站，Google Maps 做底，OpenRice、Threads／IG 食評自己揀要唔要。">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main class="card">
+  <h1>🍜 一陣食咩好</h1>
+  <p class="intro">唔知食乜好？揀好條件，用 Google Maps 餐廳做底幫你搵；OpenRice 食評、圖片、Threads／IG 食評係加料，喺「完整模式」嗰度自己揀要唔要，唔要就快啲有結果。出 1、2、3 定 5 間都係自己揀。</p>
+  <p class="note" id="apiNote"></p>
+
+  <section>
+    <div class="row between"><h2>搜尋地點</h2><span class="hint" id="locHint">用手機即時位置搜尋</span></div>
+    <div class="pills">
+      <button type="button" class="pill active" id="modeGeo">📍 目前定位</button>
+      <button type="button" class="pill" id="modeArea">🚇 地區／港鐵站</button>
+    </div>
+    <div id="geoBox">
+      <button type="button" class="ghost" id="getGeo">取得定位</button>
+      <span class="hint" id="geoStatus">撳「幫我搵餐廳」嗰陣先會問定位（GitHub Pages 係 HTTPS，定位用到）</span>
+    </div>
+    <div id="areaBox" hidden>
+      <label class="sr" for="areaSelect">地區／港鐵站</label>
+      <select id="areaSelect"></select>
+    </div>
+  </section>
+
+  <section>
+    <div class="row between"><h2>步行距離</h2><span class="hint" id="radiusHint">搜尋半徑 1 公里</span></div>
+    <div class="pills" id="radiusPills"></div>
+  </section>
+
+  <section>
+    <div class="row between"><h2>想食咩菜式？</h2>
+      <span><button type="button" class="linkbtn" id="cuisineClear" hidden>🗑 清除</button>
+      <button type="button" class="linkbtn" data-edit="cuisine">✎ 編輯標籤</button></span>
+    </div>
+    <div class="pills" id="cuisinePills"></div>
+    <div class="editor" id="cuisineEditor" hidden></div>
+  </section>
+
+  <section>
+    <div class="row between"><h2>唔想食咩？</h2>
+      <span><button type="button" class="linkbtn" id="excludeClear" hidden>🗑 清除</button>
+      <button type="button" class="linkbtn" data-edit="exclude">✎ 編輯標籤</button></span>
+    </div>
+    <div class="pills" id="excludePills"></div>
+    <div class="editor" id="excludeEditor" hidden></div>
+    <div class="row gap">
+      <input id="customExclude" type="text" placeholder="新增唔想食嘅關鍵字（如：芫荽）">
+      <button type="button" class="ghost" id="addExclude">加入</button>
+    </div>
+  </section>
+
+  <section class="grid2">
+    <div><h2>用餐人數</h2><div class="pills" id="peoplePills"></div></div>
+    <div><h2>人均預算</h2><div class="pills" id="budgetPills"></div></div>
+    <div><h2>評分下限</h2><div class="pills" id="ratingPills"></div></div>
+    <div><h2>營業狀態</h2><div class="pills"><button type="button" class="pill active" id="openNow">只睇開緊嘅</button></div></div>
+  </section>
+
+  <section>
+    <h2>出幾多間？</h2>
+    <div class="pills" id="countPills"></div>
+    <p class="hint" id="countHint"></p>
+  </section>
+
+  <section>
+    <h2>完整模式加料</h2>
+    <div class="pills">
+      <button type="button" class="pill" id="modeFull">🍽 完整模式</button>
+      <button type="button" class="pill active" id="modeFast">⚡ 快速模式</button>
+    </div>
+    <div class="toggles">
+      <button type="button" class="toggle" id="tglImages">🖼 餐廳圖片：<b>唔要</b></button>
+      <button type="button" class="toggle" id="tglOpenRice">🍚 OpenRice 食評：<b>唔要</b></button>
+      <button type="button" class="toggle" id="tglSocial">🧵 Threads／IG 食評：<b>唔要</b></button>
+    </div>
+    <p class="hint" id="modeHint"></p>
+  </section>
+
+  <button type="button" id="searchBtn" class="primary">📍 幫我搵餐廳</button>
+  <p class="hint center" id="searchHint"></p>
+
+  <section id="results" aria-live="polite"></section>
+
+  <section>
+    <div class="row between"><h2>最近搵過</h2><button type="button" class="linkbtn" id="clearRecent" hidden>🗑 清除</button></div>
+    <div class="pills" id="recentPills"><span class="hint">未有紀錄</span></div>
+  </section>
+
+  <footer>
+    <p>餐廳資料來源：Google Maps（做底）。OpenRice、Threads、IG 只係食評參考連結，唔係官方合作。</p>
+    <p>冇 API key 嗰陣，呢頁會俾你一撳去 Google Maps／OpenRice／Threads／IG 搜尋；要喺頁內直接出餐廳名、評分同相，要加 Google Places API key（見 README）。</p>
+  </footer>
+</main>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
