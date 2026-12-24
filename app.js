@@ -1,4 +1,6 @@
 "use strict";
+const APP_VERSION = "20261224c";
+window.APP_VERSION = APP_VERSION;
 const $ = id => document.getElementById(id);
 const enc = encodeURIComponent;
 const esc = s => String(s == null ? "" : s)
@@ -7,7 +9,7 @@ const esc = s => String(s == null ? "" : s)
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem("yszmh:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem("yszmh:" + k, JSON.stringify(v)); } catch {} }
+  set(k, v) { try { localStorage.setItem("yszmh:" + k, JSON.stringify(v)); return true; } catch { return false; } }
 };
 
 // Hong Kong districts / MTR stations with coordinates (zero-API-key fallback + nearest-area match)
@@ -153,7 +155,18 @@ function tagPills(kind) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "pill" + (state[kind].has(t) ? " active" : "");
     b.textContent = t;
-    b.onclick = () => { state[kind].has(t) ? state[kind].delete(t) : state[kind].add(t); tagPills(kind); };
+    b.onclick = () => {
+      if (state[kind].has(t)) {
+        state[kind].delete(t);
+      } else {
+        if (kind === "cuisine") {
+          if (t === "乜都得") state[kind].clear();
+          else state[kind].delete("乜都得");
+        }
+        state[kind].add(t);
+      }
+      tagPills(kind);
+    };
     el.appendChild(b);
   });
   $(kind === "cuisine" ? "cuisineClear" : "excludeClear").hidden = state[kind].size === 0;
@@ -704,76 +717,126 @@ function fisherYates(arr) {
   return a;
 }
 
+function placeFingerprint(p) {
+  const cleanName = String((p && p.name) || "")
+    .replace(/[\(（][^)）]{1,30}[\)）]/g, "")
+    .toLowerCase()
+    .replace(/[\s·．・\-_'"‘’“”()（）【】\[\]!?！？.,，。:：/\\|]+/g, "")
+    .replace(/(?:香港店|旗艦店|分店|香港)$/, "");
+  const latBin = p && p.lat != null ? Number(p.lat).toFixed(3) : "";
+  const lngBin = p && p.lng != null ? Number(p.lng).toFixed(3) : "";
+  return `${cleanName}|${latBin},${lngBin}`;
+}
+
 function placeUid(p) {
-  return p.id || `${(p.name || "").trim().toLowerCase()}|${(p.address || "").trim().toLowerCase()}`;
+  const id = p && typeof p.id === "string" ? p.id.trim() : "";
+  return id || placeFingerprint(p);
 }
 
-// Persistent anti-repetition memory (stores last 20 shown hero/featured restaurant IDs in localStorage)
-function getRecentShownIds() {
-  const arr = store.get("recentShownIds", []);
-  return Array.isArray(arr) ? arr : [];
-}
-function recordShownId(id) {
-  if (!id) return;
-  const arr = getRecentShownIds().filter(x => x !== id);
-  arr.unshift(id);
-  store.set("recentShownIds", arr.slice(0, 20));
-}
+// Persistent anti-repetition state:
+// 1) sessionShownIds / sessionShownFps: NEVER wiped on "重新搜尋", tracks EVERY shown restaurant (Hero + 全部選擇) in this session
+// 2) memoryRecentIds / memoryRecentFps: mirrored to localStorage (cap 150) so Private Mode / storage failures still hard-exclude
+const MAX_RECENT_SHOWN = 150;
+const sessionShownIds = new Set();
+const sessionShownFps = new Set();
+let memoryRecentIds = (() => {
+  const v = store.get("recentShownIds", []);
+  return Array.isArray(v) ? v.filter(x => typeof x === "string" && x) : [];
+})();
+let memoryRecentFps = (() => {
+  const v = store.get("recentShownFps", []);
+  return Array.isArray(v) ? v.filter(x => typeof x === "string" && x) : [];
+})();
 
-// Weighted random draw without replacement across the full eligible pool (gentle weights so hidden gems surface too)
-function weightedSampleOne(candidates, prevCategory) {
-  if (!candidates.length) return null;
-  if (candidates.length === 1) return candidates[0];
-  const shuffled = fisherYates(candidates);
-  const weights = shuffled.map(p => {
-    // Gentle weight curve (1.0 - 2.6): rewards quality/proximity without starving lower-review local spots
-    const ratingBoost = p.rating ? Math.max(0, (p.rating - 3.0) * 0.45) : 0.35;
-    const distBoost = p.distMeters != null ? Math.max(0, 0.65 - p.distMeters / Math.max(state.radius * 1.4, 800)) : 0.25;
-    const budgetBoost = budgetMatches(p.priceLevel) > 0 ? 0.35 : 0;
-    const catDiversityBoost = (prevCategory && p.category && p.category !== prevCategory) ? 0.45 : 0;
-    return Math.max(0.5, 1.0 + ratingBoost + distBoost + budgetBoost + catDiversityBoost);
-  });
-  const total = weights.reduce((s, w) => s + w, 0);
-  let r = randFloat() * total;
-  for (let i = 0; i < shuffled.length; i++) {
-    r -= weights[i];
-    if (r <= 0) return shuffled[i];
-  }
-  return shuffled[shuffled.length - 1];
+function getRecentIdSet() { return new Set(memoryRecentIds); }
+function getRecentFpSet() { return new Set(memoryRecentFps); }
+
+function isPlaceInSession(p) {
+  if (!p) return false;
+  return sessionShownIds.has(placeUid(p)) || sessionShownFps.has(placeFingerprint(p));
 }
 
-// Build a cuisine-diverse selection of `count` restaurants from the full pool (favoring unseen places & distinct categories)
-function buildDiverseBatch(pool, hero, count, recentSet) {
-  const target = Math.max(count, 1);
-  const others = pool.filter(p => placeUid(p) !== placeUid(hero));
-  const fresh = fisherYates(others.filter(p => !recentSet.has(placeUid(p))));
-  const older = fisherYates(others.filter(p => recentSet.has(placeUid(p))));
-  const orderedCandidates = [...fresh, ...older];
+function isPlaceInRecent(p) {
+  if (!p) return false;
+  return getRecentIdSet().has(placeUid(p)) || getRecentFpSet().has(placeFingerprint(p));
+}
 
-  const picked = [];
-  const usedCats = new Set(hero && hero.category ? [hero.category] : []);
+function isPlaceExcluded(p) {
+  return isPlaceInSession(p) || isPlaceInRecent(p);
+}
 
-  // Pass 1: maximize cuisine/category diversity (one per distinct category first)
-  for (const p of orderedCandidates) {
-    if (picked.length >= target) break;
-    if (!usedCats.has(p.category)) {
-      picked.push(p);
-      usedCats.add(p.category);
+function markPlacesShown(places) {
+  if (!Array.isArray(places) || !places.length) return;
+  for (const p of places) {
+    if (!p) continue;
+    const uid = placeUid(p);
+    const fp = placeFingerprint(p);
+    if (uid) {
+      sessionShownIds.add(uid);
+      memoryRecentIds = [uid, ...memoryRecentIds.filter(x => x !== uid)].slice(0, MAX_RECENT_SHOWN);
+    }
+    if (fp) {
+      sessionShownFps.add(fp);
+      memoryRecentFps = [fp, ...memoryRecentFps.filter(x => x !== fp)].slice(0, MAX_RECENT_SHOWN);
     }
   }
-  // Pass 2: if more slots remain than distinct categories, fill from remaining shuffled candidates
-  for (const p of orderedCandidates) {
-    if (picked.length >= target) break;
-    if (!picked.includes(p)) picked.push(p);
+  store.set("recentShownIds", memoryRecentIds);
+  store.set("recentShownFps", memoryRecentFps);
+}
+
+function clearPoolFromHistory(poolPlaces, keepPlace, clearSession) {
+  const poolUids = new Set();
+  const poolFps = new Set();
+  for (const p of poolPlaces) {
+    if (!p) continue;
+    poolUids.add(placeUid(p));
+    poolFps.add(placeFingerprint(p));
   }
-  // Include hero in the batch when count === 1 or if pool is tiny
-  if (picked.length < target && hero) picked.unshift(hero);
-  return picked.slice(0, target);
+  const keepUid = keepPlace ? placeUid(keepPlace) : "";
+  const keepFp = keepPlace ? placeFingerprint(keepPlace) : "";
+  if (keepUid) poolUids.delete(keepUid);
+  if (keepFp) poolFps.delete(keepFp);
+
+  if (clearSession) {
+    for (const u of poolUids) sessionShownIds.delete(u);
+    for (const f of poolFps) sessionShownFps.delete(f);
+  }
+  memoryRecentIds = memoryRecentIds.filter(u => !poolUids.has(u));
+  memoryRecentFps = memoryRecentFps.filter(f => !poolFps.has(f));
+  store.set("recentShownIds", memoryRecentIds);
+  store.set("recentShownFps", memoryRecentFps);
+}
+
+function clearAllShownHistory() {
+  sessionShownIds.clear();
+  sessionShownFps.clear();
+  memoryRecentIds = [];
+  memoryRecentFps = [];
+  store.set("recentShownIds", []);
+  store.set("recentShownFps", []);
+}
+
+function getAllExcludedKeys() {
+  return [...new Set([...sessionShownIds, ...sessionShownFps, ...memoryRecentIds, ...memoryRecentFps])].slice(0, 300);
+}
+
+// Pure unbiased crypto random draw (NO rating/review/distance bias so top chains never dominate)
+function cryptoPickOne(candidates, prevCategory) {
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  if (prevCategory) {
+    const diffCat = candidates.filter(p => p.category && p.category !== prevCategory);
+    if (diffCat.length > 0 && randFloat() < 0.75) {
+      return fisherYates(diffCat)[0];
+    }
+  }
+  return fisherYates(candidates)[0];
 }
 
 function normalizePlaces(rawList, originLat, originLng, fallbackArea) {
   const excludes = [...state.exclude].map(s => s.toLowerCase());
-  const dedup = new Map();
+  const dedupByUid = new Map();
+  const dedupByFp = new Set();
   for (const raw of rawList) {
     if (!raw || !raw.name) continue;
     const distMeters = (raw.lat != null && raw.lng != null)
@@ -806,10 +869,14 @@ function normalizePlaces(rawList, originLat, originLng, fallbackArea) {
       if (excludes.some(ex => hay.includes(ex))) continue;
     }
     const uid = placeUid(p);
-    if (!dedup.has(uid)) dedup.set(uid, p);
+    const fp = placeFingerprint(p);
+    if (!dedupByUid.has(uid) && !dedupByFp.has(fp)) {
+      dedupByUid.set(uid, p);
+      dedupByFp.add(fp);
+    }
   }
 
-  const allValid = [...dedup.values()];
+  const allValid = [...dedupByUid.values()];
   // Strictly respect user's chosen walking distance first
   const withinStrict = allValid.filter(p => p.distMeters == null || p.distMeters <= state.radius);
   if (withinStrict.length >= Math.min(state.count, 3) || withinStrict.length === allValid.length) {
@@ -824,10 +891,28 @@ function normalizePlaces(rawList, originLat, originLng, fallbackArea) {
   };
 }
 
-async function fetchPlacesFromBackend(lat, lng, placeName) {
+function mergeNormalizedPools(existingList, freshList) {
+  const byUid = new Map();
+  const seenFp = new Set();
+  for (const p of [...freshList, ...existingList]) {
+    const uid = placeUid(p);
+    const fp = placeFingerprint(p);
+    if (byUid.has(uid) || seenFp.has(fp)) continue;
+    byUid.set(uid, p);
+    seenFp.add(fp);
+  }
+  return fisherYates([...byUid.values()]);
+}
+
+const usedSlicesByScope = new Map(); // scopeKey -> Set<string>
+
+async function fetchPlacesFromBackend(lat, lng, placeName, scopeKey, isRefetch) {
   const selectedCuisines = [...state.cuisine].filter(c => c !== "乜都得");
-  const resp = await fetch("/api/places/search", {
+  const nonce = Math.floor(randFloat() * 1e9).toString(36) + "-" + Date.now().toString(36);
+  const usedSet = usedSlicesByScope.get(scopeKey) || new Set();
+  const resp = await fetch("/api/places/search?nonce=" + enc(nonce), {
     method: "POST",
+    cache: "no-store",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       query: placesQueryText(placeName),
@@ -836,7 +921,11 @@ async function fetchPlacesFromBackend(lat, lng, placeName) {
       lat, lng,
       radiusMeters: state.radius,
       openNow: state.openNow,
-      includePhotos: state.images
+      includePhotos: state.images,
+      excludeIds: getAllExcludedKeys(),
+      usedSlices: [...usedSet],
+      isRefetch: Boolean(isRefetch),
+      nonce
     })
   });
   const data = await resp.json().catch(() => ({}));
@@ -844,6 +933,10 @@ async function fetchPlacesFromBackend(lat, lng, placeName) {
     const err = new Error(data.error || `Google Places API 錯誤（HTTP ${resp.status}）`);
     err.status = resp.status;
     throw err;
+  }
+  if (Array.isArray(data.usedSlices) && data.usedSlices.length) {
+    for (const s of data.usedSlices) usedSet.add(s);
+    usedSlicesByScope.set(scopeKey, usedSet);
   }
   return data.places || [];
 }
@@ -1028,64 +1121,112 @@ function pickCardHTML(p, isHero, isClosest) {
   `</article>`;
 }
 
-function drawNextHero(searchState) {
-  const { allPlaces, sessionSeen, hero } = searchState;
-  const currentId = hero ? placeUid(hero) : "";
+function drawNextBatch(searchState) {
+  const { allPlaces, hero } = searchState;
+  const currentHeroUid = hero ? placeUid(hero) : "";
+  const currentHeroFp = hero ? placeFingerprint(hero) : "";
   const prevCategory = hero ? hero.category : "";
-  const recentIds = new Set(getRecentShownIds());
 
-  // Priority 1: never shown in this session AND not in recent localStorage history
-  let eligible = allPlaces.filter(p => {
-    const uid = placeUid(p);
-    return uid !== currentId && !sessionSeen.has(uid) && !recentIds.has(uid);
-  });
-  // Priority 2: never shown in this session (even if shown in an older session)
-  if (!eligible.length) {
-    eligible = allPlaces.filter(p => {
-      const uid = placeUid(p);
-      return uid !== currentId && !sessionSeen.has(uid);
-    });
-  }
-  // Priority 3: exhausted full pool in this session — reset session cycle, still avoid repeating current/last 2 picks
-  if (!eligible.length && allPlaces.length > 1) {
-    sessionSeen.clear();
-    if (currentId) sessionSeen.add(currentId);
-    const veryRecent = new Set(getRecentShownIds().slice(0, Math.min(3, allPlaces.length - 1)));
-    eligible = allPlaces.filter(p => {
-      const uid = placeUid(p);
-      return uid !== currentId && !veryRecent.has(uid);
-    });
-    if (!eligible.length) eligible = allPlaces.filter(p => placeUid(p) !== currentId);
+  const isSameHero = p =>
+    (currentHeroUid && placeUid(p) === currentHeroUid) ||
+    (currentHeroFp && placeFingerprint(p) === currentHeroFp);
+
+  // HARD EXCLUSION: exclude EVERY restaurant already shown in this session (Hero + 全部選擇) AND in localStorage recent
+  let eligible = allPlaces.filter(p => !isPlaceExcluded(p));
+  let cycleResetMsg = "";
+
+  if (!eligible.length && allPlaces.length > 0) {
+    const notInSession = allPlaces.filter(p => !isPlaceInSession(p));
+    if (notInSession.length > 0) {
+      clearPoolFromHistory(allPlaces, null, false);
+      eligible = allPlaces.filter(p => !isPlaceInSession(p));
+      cycleResetMsg = `🔄 呢個範圍連埋之前嘅紀錄已全部睇晒，已重置過往紀錄，繼續抽出今次未睇過嘅新選擇。`;
+    } else {
+      // Truly exhausted 100% of this candidate pool in this session — reset and explicitly tell the user
+      clearPoolFromHistory(allPlaces, allPlaces.length > 1 ? hero : null, true);
+      eligible = allPlaces.length > 1
+        ? allPlaces.filter(p => !isSameHero(p))
+        : [...allPlaces];
+      cycleResetMsg = `🔄 呢個範圍嘅全部 ${allPlaces.length} 間候選餐廳已經抽晒！已重置已顯示紀錄並重新隨機循環。`;
+    }
   }
 
-  const next = weightedSampleOne(eligible, prevCategory) || allPlaces[0];
-  const nextUid = placeUid(next);
-  sessionSeen.add(nextUid);
-  recordShownId(nextUid);
-  searchState.hero = next;
+  const excludedBeforeDraw = Math.max(0, allPlaces.length - eligible.length);
+  const nextHero = cryptoPickOne(eligible, prevCategory) || allPlaces[0];
+  const nextHeroUid = placeUid(nextHero);
+  const nextHeroFp = placeFingerprint(nextHero);
+
+  // Pick up to (state.count - 1) distinct-category unseen alternatives strictly from remaining eligible pool
+  const remainingEligible = fisherYates(
+    eligible.filter(p => placeUid(p) !== nextHeroUid && placeFingerprint(p) !== nextHeroFp)
+  );
+  const altTarget = Math.max(0, state.count - 1);
+  const alts = [];
+  const usedCats = new Set(nextHero && nextHero.category ? [nextHero.category] : []);
+  for (const p of remainingEligible) {
+    if (alts.length >= altTarget) break;
+    if (!usedCats.has(p.category)) {
+      alts.push(p);
+      usedCats.add(p.category);
+    }
+  }
+  for (const p of remainingEligible) {
+    if (alts.length >= altTarget) break;
+    if (!alts.includes(p)) alts.push(p);
+  }
+
+  const batch = [nextHero, ...alts];
+  // HARD RECORD: mark BOTH Hero AND every restaurant in "全部選擇" as shown immediately!
+  markPlacesShown(batch);
+
+  const excludedAfterDraw = allPlaces.filter(p => isPlaceExcluded(p)).length;
+  const remainingUnseen = Math.max(0, allPlaces.length - excludedAfterDraw);
+
+  searchState.hero = nextHero;
+  searchState.currentBatch = batch;
+  searchState.alts = alts;
+  searchState.cycleResetMsg = cycleResetMsg;
+  searchState.excludedBeforeDraw = excludedBeforeDraw;
+  searchState.excludedAfterDraw = excludedAfterDraw;
+  searchState.remainingUnseen = remainingUnseen;
   searchState.drawCount = (searchState.drawCount || 0) + 1;
-  // Refresh the diverse "最啱" batch around the new hero without duplicating the hero
-  searchState.diverseBatch = buildDiverseBatch(allPlaces, next, state.count, new Set([...recentIds, ...sessionSeen]));
 }
 
 function renderLiveResults() {
   if (!lastSearch) return;
   const box = $("results");
-  const { allPlaces, hero, diverseBatch, sort, meta, sessionSeen } = lastSearch;
+  const { allPlaces, hero, currentBatch, alts, sort, meta, cycleResetMsg } = lastSearch;
   const minDist = Math.min(...allPlaces.map(p => p.distMeters != null ? p.distMeters : Infinity));
 
   let shownList;
   if (sort === "nearest") {
-    shownList = [...allPlaces]
-      .sort((a, b) => (a.distMeters ?? 9e9) - (b.distMeters ?? 9e9))
-      .slice(0, Math.max(state.count, 1));
+    if (currentBatch && currentBatch.length > 1) {
+      shownList = [...currentBatch].sort((a, b) => (a.distMeters ?? 9e9) - (b.distMeters ?? 9e9));
+    } else {
+      shownList = [...allPlaces]
+        .sort((a, b) => (a.distMeters ?? 9e9) - (b.distMeters ?? 9e9))
+        .slice(0, Math.max(state.count, 1));
+      markPlacesShown(shownList);
+    }
   } else if (sort === "rating") {
-    shownList = [...allPlaces]
-      .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviews ?? 0) - (a.reviews ?? 0))
-      .slice(0, Math.max(state.count, 1));
+    if (currentBatch && currentBatch.length > 1) {
+      shownList = [...currentBatch].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviews ?? 0) - (a.reviews ?? 0));
+    } else {
+      shownList = [...allPlaces]
+        .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (b.reviews ?? 0) - (a.reviews ?? 0))
+        .slice(0, Math.max(state.count, 1));
+      markPlacesShown(shownList);
+    }
   } else {
-    shownList = diverseBatch && diverseBatch.length ? diverseBatch : allPlaces.slice(0, Math.max(state.count, 1));
+    // "最啱": when count >= 2, show the other unseen picks so Hero isn't duplicated right above; when count === 1, show [hero]
+    shownList = (alts && alts.length) ? alts : [hero];
   }
+
+  // Recompute live exclusion stats in case sort revealed additional places
+  const excludedInPool = allPlaces.filter(p => isPlaceExcluded(p)).length;
+  const remainingUnseen = Math.max(0, allPlaces.length - excludedInPool);
+  lastSearch.excludedAfterDraw = excludedInPool;
+  lastSearch.remainingUnseen = remainingUnseen;
 
   const hasAnyPrice = [hero, ...shownList].some(p => p && p.price);
   const openCount = shownList.filter(p => p.openNow === true).length;
@@ -1101,22 +1242,29 @@ function renderLiveResults() {
     : "";
   const summaryText =
     `${whereText}搵到 ${allPlaces.length} 間候選餐廳（涵蓋 ${distinctCats} 類菜式）${radiusNote}，` +
-    `今次隨機抽出唔同選擇${openCount === shownList.length ? "而且全部開緊" : ""}，${state.people === "1 人獨食" ? "一個人去食都方便" : state.people + "食都啱"}。` +
+    `已硬性排除 ${excludedInPool} 間睇過嘅選擇（尚餘 ${remainingUnseen} 間未抽）${openCount === shownList.length ? "，而且全部開緊" : ""}，` +
+    `${state.people === "1 人獨食" ? "一個人去食都方便" : state.people + "食都啱"}。` +
     (!hasAnyPrice ? "價錢方面今次未有可靠價位資料，所以冇估人均消費。" : "");
+
+  const cycleResetBanner = cycleResetMsg
+    ? `<div class="cycle-reset-banner" role="status">${esc(cycleResetMsg)}</div>`
+    : "";
 
   const photoReloadNote = state.images && !meta.withPhotos
     ? '<p class="result-banner">🖼 已開啟「餐廳圖片」— 上次搜尋為咗慳流量冇預載相片，撳「重新搜尋」即會載入實景相片。</p>'
     : "";
 
-  const seenCount = Math.min(sessionSeen.size, allPlaces.length);
-  const rerollLabel = allPlaces.length > 1
-    ? `🎲 唔啱心水，再抽一間（已睇 ${seenCount}/${allPlaces.length} 間）`
-    : "🎲 再搵其他餐廳";
+  const rerollLabel = allPlaces.length <= 1
+    ? "🎲 再搵其他餐廳"
+    : remainingUnseen > 0
+      ? `🎲 唔啱心水，再抽一間（尚餘 ${remainingUnseen}/${allPlaces.length} 間未睇）`
+      : `🔄 全部 ${allPlaces.length} 間已抽晒，再抽重新循環`;
 
   box.innerHTML = `<div class="results-fade">` +
     `<div class="res-head"><h2>就食呢間啦</h2><span class="res-time">${esc(meta.timeText)}</span></div>` +
-    `<p class="res-sub">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 候選池 ${allPlaces.length} 間</p>` +
+    `<p class="res-sub" id="poolStatsLine">${esc(meta.label)} · ${esc(cuisineTxt)} · ${state.count} 間 · ${modeTag} · 候選池 ${allPlaces.length} 間 · 已排除 ${excludedInPool} 間</p>` +
     `<div class="summary-note">${esc(summaryText)}</div>` +
+    cycleResetBanner +
     photoReloadNote +
     pickCardHTML(hero, true, hero.distMeters === minDist) +
     `<div class="pick-actions">` +
@@ -1136,9 +1284,9 @@ function renderLiveResults() {
 
   $("rerollBtn").onclick = () => {
     if (allPlaces.length <= 1) { $("searchBtn").click(); return; }
-    drawNextHero(lastSearch);
+    drawNextBatch(lastSearch);
     renderLiveResults();
-    box.scrollIntoView({ behavior: "smooth", block: "start" });
+    box.scrollIntoView({ behavior: "auto", block: "start" });
   };
   $("researchBtn").onclick = () => $("searchBtn").click();
   box.querySelectorAll("[data-sort]").forEach(btn => {
@@ -1183,15 +1331,31 @@ function saveRecent(label) {
 }
 function renderRecent() {
   const recent = store.get("recent", []), el = $("recentPills");
-  $("clearRecent").hidden = recent.length === 0;
+  $("clearRecent").hidden = recent.length === 0 && sessionShownIds.size === 0 && memoryRecentIds.length === 0;
   el.innerHTML = recent.length ? "" : '<span class="hint">未有紀錄</span>';
   recent.forEach(r => { const s = document.createElement("span"); s.className = "tag"; s.textContent = r.label; el.appendChild(s); });
 }
-$("clearRecent").onclick = () => { if (confirm("真係清除全部最近搵過紀錄？")) { store.set("recent", []); store.set("recentShownIds", []); renderRecent(); } };
+$("clearRecent").onclick = () => {
+  if (confirm("真係清除全部最近搵過同已顯示餐廳紀錄？")) {
+    store.set("recent", []);
+    clearAllShownHistory();
+    renderRecent();
+    if (lastSearch) renderLiveResults();
+  }
+};
+
+function currentScopeKey(lat, lng) {
+  return [
+    lat.toFixed(3), lng.toFixed(3), state.radius,
+    [...state.cuisine].sort().join(","),
+    [...state.exclude].sort().join(","),
+    state.rating, state.budget, state.openNow ? "open" : "any", state.images ? "img" : "noimg"
+  ].join("|");
+}
 
 $("searchBtn").onclick = async () => {
   const box = $("results");
-  box.innerHTML = '<div class="loading-box">🍜 搵緊附近真實餐廳（擴大候選池中）…</div>';
+  box.innerHTML = '<div class="loading-box">🍜 搵緊附近真實餐廳（擴大候選池並排除已睇過）…</div>';
   try {
     let lat, lng, label, textArea, banner;
     const radiusLabel = state.radius >= 1000 ? (state.radius / 1000) + " 公里" : state.radius + " 米";
@@ -1213,24 +1377,36 @@ $("searchBtn").onclick = async () => {
 
     if (backendPlacesEnabled || API_KEY) {
       try {
+        const scopeKey = currentScopeKey(lat, lng);
+        const sameScopePrev = (lastSearch && lastSearch.scopeKey === scopeKey && Array.isArray(lastSearch.allPlaces))
+          ? lastSearch.allPlaces : [];
         const raw = backendPlacesEnabled
-          ? await fetchPlacesFromBackend(lat, lng, isGeo ? textArea : label)
+          ? await fetchPlacesFromBackend(lat, lng, isGeo ? textArea : label, scopeKey, sameScopePrev.length > 0)
           : await fetchPlacesDirect(lat, lng, isGeo ? textArea : label);
-        const { places: list, radiusExpandedTo } = normalizePlaces(raw, lat, lng, textArea);
-        if (!list.length) {
+        const { places: freshList, radiusExpandedTo } = normalizePlaces(raw, lat, lng, textArea);
+        const combinedPool = sameScopePrev.length
+          ? mergeNormalizedPools(sameScopePrev, freshList)
+          : fisherYates(freshList);
+
+        if (!combinedPool.length) {
           box.innerHTML = '<div class="error" role="alert">附近暫時搵唔到符合全部條件嘅餐廳，試下放寬步行距離、評分下限或者關咗「只睇開緊嘅」再試。</div>';
         } else {
           const prevHero = lastSearch && lastSearch.hero ? lastSearch.hero : null;
           lastSearch = {
-            allPlaces: fisherYates(list),
+            scopeKey,
+            allPlaces: combinedPool,
             hero: prevHero,
-            diverseBatch: [],
-            sessionSeen: new Set(),
+            currentBatch: [],
+            alts: [],
+            cycleResetMsg: "",
+            excludedBeforeDraw: 0,
+            excludedAfterDraw: 0,
+            remainingUnseen: combinedPool.length,
             drawCount: 0,
             sort: "best",
             meta: { isGeo, label, textArea, timeText: formatHKTime(new Date()), withPhotos: state.images, radiusExpandedTo }
           };
-          drawNextHero(lastSearch);
+          drawNextBatch(lastSearch);
           renderLiveResults();
         }
       } catch (apiErr) {
@@ -1243,7 +1419,7 @@ $("searchBtn").onclick = async () => {
     } else {
       renderLinkFallbackCards(lat, lng, label, textArea, banner, "");
     }
-    box.scrollIntoView({ behavior: "smooth" });
+    box.scrollIntoView({ behavior: "auto", block: "start" });
   } catch (e) {
     const isGeoErr = e && typeof e === "object" && e.title;
     const msg = isGeoErr ? `${e.title}：${e.detail}` : (e && e.message ? e.message : "搜尋失敗，請再試一次。");

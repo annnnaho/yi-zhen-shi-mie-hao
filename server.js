@@ -2,6 +2,7 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 
 // Load local .env if present (excluded from Cloud Run uploads via .gcloudignore)
 try {
@@ -403,41 +404,109 @@ async function handleSocialSearch(req, res) {
   return sendJson(res, 200, payload);
 }
 
-// Short-lived candidate pool cache (3 min TTL, max 80 entries) — stores deduplicated pool only, never locks pick order
-const PLACES_POOL_CACHE = new Map();
-const PLACES_POOL_TTL = 3 * 60 * 1000;
-
+// Fresh, cache-free Places candidate pool builder using crypto-randomized multi-center Nearby + Text + Wave-2 pagination
 const HK_CUISINE_SLICES = [
-  "茶餐廳 冰室",
-  "日本菜 拉麵 壽司",
-  "粉麵 米線 雲吞麵",
-  "西餐 咖啡店 Cafe",
-  "中菜 粵菜 點心",
-  "韓國菜 泰國菜 越南菜",
-  "燒味 煲仔飯 小菜",
-  "甜品 糖水 麵包店"
+  "茶餐廳 冰室 茶記",
+  "日本菜 拉麵 烏冬 丼飯",
+  "壽司 刺身 居酒屋 日式",
+  "粉麵 米線 雲吞麵 車仔麵",
+  "西餐 意粉 扒房 漢堡",
+  "咖啡店 Cafe 輕食 早午餐",
+  "中菜 粵菜 點心 酒樓",
+  "燒味 煲仔飯 兩餸飯 小菜",
+  "韓國菜 韓燒 炸雞 部隊鍋",
+  "泰國菜 越南菜 河粉 咖喱",
+  "台灣菜 牛肉麵 滷肉飯",
+  "火鍋 打邊爐 雞煲 烤魚",
+  "串燒 燒肉 烤肉 小食",
+  "甜品 糖水 麵包店 蛋糕"
 ];
 
+const CUISINE_SUBQUERIES = {
+  "茶餐廳": ["茶餐廳 冰室", "茶記 碟頭飯 常餐", "港式 燒味 奶茶 菠蘿油", "香港 餐廳 茶樓"],
+  "日本菜": ["日本菜 日式餐廳", "拉麵 烏冬 沾麵 丼飯", "壽司 刺身 居酒屋", "日式 燒肉 炸豬扒 串燒"],
+  "韓國菜": ["韓國菜 韓國餐廳", "韓燒 韓國烤肉 韓式炸雞", "部隊鍋 石鍋飯 韓式料理"],
+  "泰國菜": ["泰國菜 泰國餐廳", "泰式 冬蔭功 船麵 咖喱", "海南雞 串燒 泰菜"],
+  "西餐": ["西餐 西餐廳", "意粉 薄餅 意大利菜", "扒房 牛扒 漢堡 法國菜", "Cafe 咖啡店 西式輕食"],
+  "中菜": ["中菜 粵菜 小菜", "點心 飲茶 酒樓", "川菜 上海菜 潮州菜 客家菜", "煲仔飯 燒味 順德菜"],
+  "粉麵": ["粉麵 雲吞麵 牛腩麵", "米線 酸辣米線 譚仔", "車仔麵 魚蛋粉 潮州粉麵", "拉麵 越南河粉 撈麵"],
+  "壽司": ["壽司 刺身", "迴轉壽司 壽司店", "日式 魚生 丼飯 居酒屋"],
+  "燒肉": ["燒肉 日式燒肉", "韓燒 韓國烤肉", "串燒 炭燒 烤肉放題"],
+  "火鍋": ["火鍋 打邊爐", "雞煲 烤魚 酸菜魚", "台式火鍋 壽喜燒 涮涮鍋"],
+  "甜品": ["甜品 糖水 甜品店", "雪糕 刨冰 梳乎厘 班戟", "蛋糕 麵包店 烘焙 咖啡店"],
+  "咖啡": ["咖啡店 Cafe", "精品咖啡 Coffee Shop", "輕食 烘焙 早午餐 甜品"]
+};
+
 const CUISINE_TO_NEARBY_TYPES = {
-  "茶餐廳": ["chinese_restaurant", "cafe", "restaurant"],
+  "茶餐廳": ["chinese_restaurant", "cafe", "restaurant", "fast_food_restaurant"],
   "日本菜": ["japanese_restaurant", "ramen_restaurant", "sushi_restaurant"],
-  "韓國菜": ["korean_restaurant"],
-  "泰國菜": ["thai_restaurant"],
-  "西餐": ["italian_restaurant", "french_restaurant", "american_restaurant", "steak_house", "cafe"],
-  "中菜": ["chinese_restaurant"],
-  "粉麵": ["ramen_restaurant", "chinese_restaurant", "restaurant"],
+  "韓國菜": ["korean_restaurant", "barbecue_restaurant"],
+  "泰國菜": ["thai_restaurant", "vietnamese_restaurant"],
+  "西餐": ["italian_restaurant", "french_restaurant", "american_restaurant", "steak_house", "hamburger_restaurant", "pizza_restaurant", "cafe"],
+  "中菜": ["chinese_restaurant", "restaurant"],
+  "粉麵": ["ramen_restaurant", "chinese_restaurant", "vietnamese_restaurant", "restaurant"],
   "壽司": ["sushi_restaurant", "japanese_restaurant"],
   "燒肉": ["barbecue_restaurant", "japanese_restaurant", "korean_restaurant"],
   "火鍋": ["chinese_restaurant", "restaurant"],
   "甜品": ["dessert_shop", "bakery", "ice_cream_shop", "cafe"],
-  "咖啡": ["cafe", "coffee_shop", "bakery"]
+  "咖啡": ["cafe", "coffee_shop", "bakery", "dessert_shop"]
 };
 
-const DEFAULT_NEARBY_TYPES = [
-  "restaurant", "chinese_restaurant", "japanese_restaurant", "korean_restaurant",
-  "thai_restaurant", "italian_restaurant", "cafe", "ramen_restaurant",
-  "sushi_restaurant", "fast_food_restaurant"
+const NEARBY_TYPE_BUCKETS = [
+  ["restaurant", "chinese_restaurant", "fast_food_restaurant"],
+  ["japanese_restaurant", "ramen_restaurant", "sushi_restaurant", "korean_restaurant"],
+  ["thai_restaurant", "vietnamese_restaurant", "indian_restaurant", "barbecue_restaurant"],
+  ["italian_restaurant", "american_restaurant", "french_restaurant", "steak_house", "hamburger_restaurant", "pizza_restaurant"],
+  ["cafe", "coffee_shop", "bakery", "dessert_shop"]
 ];
+
+function cryptoShuffle(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function distMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = d => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+function offsetLatLng(lat, lng, northM, eastM) {
+  const dLat = northM / 111320;
+  const dLng = eastM / (111320 * Math.cos((lat * Math.PI) / 180));
+  return { lat: lat + dLat, lng: lng + dLng };
+}
+
+function buildRotatedSubCenters(lat, lng, radius, count = 4) {
+  const shift = Math.max(80, Math.round(radius * 0.46));
+  const subRadius = Math.max(150, Math.round(radius * 0.56));
+  const baseDeg = crypto.randomInt(0, 360);
+  const pts = [];
+  for (let i = 0; i < count; i++) {
+    const rad = ((baseDeg + (360 / count) * i) * Math.PI) / 180;
+    const pt = offsetLatLng(lat, lng, Math.cos(rad) * shift, Math.sin(rad) * shift);
+    pts.push({ lat: pt.lat, lng: pt.lng, radius: subRadius });
+  }
+  return pts;
+}
+
+function placeFingerprint(p) {
+  const cleanName = String(p.name || "")
+    .replace(/[\(（][^)）]{1,30}[\)）]/g, "")
+    .toLowerCase()
+    .replace(/[\s·．・\-_'"‘’“”()（）【】\[\]!?！？.,，。:：/\\|]+/g, "")
+    .replace(/(?:香港店|旗艦店|分店|香港)$/, "");
+  const latBin = p.lat != null ? p.lat.toFixed(3) : "";
+  const lngBin = p.lng != null ? p.lng.toFixed(3) : "";
+  return `${cleanName}|${latBin},${lngBin}`;
+}
 
 function mapRawPlace(p, includePhotos) {
   return {
@@ -459,7 +528,7 @@ function mapRawPlace(p, includePhotos) {
   };
 }
 
-async function callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize = 20 }) {
+async function callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize = 20, rankPreference, pageToken }) {
   const payload = {
     textQuery,
     languageCode: "zh-HK",
@@ -471,13 +540,16 @@ async function callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radiu
   };
   if (openNow) payload.openNow = true;
   if (priceLevels && priceLevels.length) payload.priceLevels = priceLevels;
+  if (rankPreference) payload.rankPreference = rankPreference;
+  if (pageToken) payload.pageToken = pageToken;
 
+  const mask = [...fields, "nextPageToken"].join(",");
   const resp = await fetch("https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-Goog-Api-Key": apiKey,
-      "X-Goog-FieldMask": fields.join(","),
+      "X-Goog-FieldMask": mask,
       "X-Goog-Maps-Solution-ID": "gmp_git_agentskills_v1"
     },
     body: JSON.stringify(payload),
@@ -489,7 +561,11 @@ async function callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radiu
     err.status = resp.status;
     throw err;
   }
-  return data.places || [];
+  return {
+    places: data.places || [],
+    nextPageToken: data.nextPageToken || "",
+    meta: { textQuery, lat, lng, radius, openNow, priceLevels, pageSize, rankPreference }
+  };
 }
 
 async function callPlacesNearbySearch(apiKey, fields, { lat, lng, radius, includedTypes, rankPreference = "DISTANCE" }) {
@@ -520,8 +596,12 @@ async function callPlacesNearbySearch(apiKey, fields, { lat, lng, radius, includ
     err.status = resp.status;
     throw err;
   }
-  return data.places || [];
+  return { places: data.places || [], nextPageToken: "" };
 }
+
+// Safety-net fallback pool (ONLY used if live Google Places returns HTTP 429 quota exceeded — NEVER served on normal searches)
+const FALLBACK_POOLS = new Map();
+const FALLBACK_POOL_TTL = 6 * 60 * 60 * 1000;
 
 async function handlePlacesSearch(req, res) {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || "").trim();
@@ -530,7 +610,7 @@ async function handlePlacesSearch(req, res) {
   }
   let body;
   try {
-    body = await readJsonBody(req);
+    body = await readJsonBody(req, 32768);
   } catch (err) {
     return sendJson(res, err.statusCode || 400, { error: err.message });
   }
@@ -547,12 +627,23 @@ async function handlePlacesSearch(req, res) {
   const radius = Math.min(Math.max(Number(body.radiusMeters) || 1000, 100), 50000);
   const openNow = Boolean(body.openNow);
   const includePhotos = Boolean(body.includePhotos);
+  const isRefetch = Boolean(body.isRefetch);
   const placeName = typeof body.placeName === "string" ? body.placeName.trim().slice(0, 60) : "";
   const cuisines = Array.isArray(body.cuisines)
     ? body.cuisines.filter(c => typeof c === "string" && c.trim() && c.trim() !== "乜都得").map(c => c.trim()).slice(0, 6)
     : [];
   const priceLevels = Array.isArray(body.priceLevels)
     ? body.priceLevels.filter(p => VALID_PRICE_LEVELS.has(p)) : [];
+  const excludeSet = new Set(
+    Array.isArray(body.excludeIds)
+      ? body.excludeIds.filter(x => typeof x === "string" && x.trim()).slice(0, 300)
+      : []
+  );
+  const usedSliceSet = new Set(
+    Array.isArray(body.usedSlices)
+      ? body.usedSlices.filter(x => typeof x === "string" && x.trim()).slice(0, 40)
+      : []
+  );
 
   const fields = [
     "places.id",
@@ -570,97 +661,189 @@ async function handlePlacesSearch(req, res) {
   ];
   if (includePhotos) fields.push("places.photos");
 
-  const poolKey = [
-    lat.toFixed(3), lng.toFixed(3), Math.round(radius / 100) * 100,
-    cuisines.slice().sort().join(",") || "ALL",
-    openNow ? "open" : "any",
-    includePhotos ? "img" : "noimg"
-  ].join("|");
+  const searchSeed = crypto.randomBytes(6).toString("hex");
+  const wave1Tasks = [];
+  const newlyUsedSlices = [];
+  const remainingSlices = [];
 
-  const now = Date.now();
-  const cached = PLACES_POOL_CACHE.get(poolKey);
-  const validCache = cached && (now - cached.at < PLACES_POOL_TTL) ? cached : null;
-  const rotateIdx = validCache ? validCache.rotateIdx : 0;
-
-  // Build parallel queries to maximize candidate pool diversity inside the user's walking radius
-  const tasks = [];
-  if (!validCache) {
-    // Initial fetch for this area+filter: Nearby (strict radius, distance-ranked) + primary TextSearch + diverse cuisine slices
-    const nearbyTypes = cuisines.length
-      ? [...new Set(cuisines.flatMap(c => CUISINE_TO_NEARBY_TYPES[c] || ["restaurant"]))].slice(0, 10)
-      : DEFAULT_NEARBY_TYPES;
-
-    tasks.push(() => callPlacesNearbySearch(apiKey, fields, { lat, lng, radius, includedTypes: nearbyTypes, rankPreference: "DISTANCE" }));
-
-    if (cuisines.length === 0) {
-      // "乜都得": primary query + 2 diverse rotating HK cuisine queries for broad variety
-      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
-      const s1 = HK_CUISINE_SLICES[rotateIdx % HK_CUISINE_SLICES.length];
-      const s2 = HK_CUISINE_SLICES[(rotateIdx + 1) % HK_CUISINE_SLICES.length];
-      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, s1].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
-      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, s2].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
-    } else if (cuisines.length === 1) {
-      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
-      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, cuisines[0], "人氣 推薦"].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
-    } else {
-      // Multiple selected cuisines: query each cuisine separately (up to 4) so every chosen cuisine is represented
-      for (const c of cuisines.slice(0, 4)) {
-        tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, c].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
-      }
+  if (cuisines.length === 0) {
+    // "乜都得": initial search = 1 Nearby + 2 fresh random slices (3 calls); re-search = 2 fresh unused slices (2 calls!)
+    const allSlices = cryptoShuffle(HK_CUISINE_SLICES);
+    const freshSlices = allSlices.filter(s => !usedSliceSet.has(s));
+    const slicePool = freshSlices.length >= 2 ? freshSlices : allSlices;
+    const picked = slicePool.slice(0, 2);
+    remainingSlices.push(...slicePool.slice(2));
+    picked.forEach((slice, idx) => {
+      newlyUsedSlices.push(slice);
+      wave1Tasks.push(() => callPlacesTextSearch(apiKey, fields, {
+        textQuery: [placeName, slice].filter(Boolean).join(" "),
+        lat, lng, radius, openNow, priceLevels, pageSize: 20,
+        rankPreference: idx % 2 === 0 ? "DISTANCE" : "RELEVANCE"
+      }));
+    });
+    if (!isRefetch || freshSlices.length < 2) {
+      const bucket = NEARBY_TYPE_BUCKETS[crypto.randomInt(NEARBY_TYPE_BUCKETS.length)];
+      const pt = isRefetch ? buildRotatedSubCenters(lat, lng, radius, 1)[0] : { lat, lng, radius };
+      wave1Tasks.push(() => callPlacesNearbySearch(apiKey, fields, {
+        lat: pt.lat, lng: pt.lng, radius: pt.radius,
+        includedTypes: bucket,
+        rankPreference: crypto.randomInt(2) === 0 ? "DISTANCE" : "POPULARITY"
+      }));
     }
-  } else if (cuisines.length === 0 && validCache.rotateIdx < HK_CUISINE_SLICES.length) {
-    // On repeat search within TTL for "乜都得", fetch 1 fresh rotating cuisine slice and merge into pool to keep expanding variety!
-    const nextSlice = HK_CUISINE_SLICES[validCache.rotateIdx % HK_CUISINE_SLICES.length];
-    tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, nextSlice].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
+  } else {
+    // Specific cuisine(s): initial = 1 Nearby + 2 fresh sub-queries (3 calls); re-search = 2 fresh sub-queries or 1 rotated sub-center Nearby (2 calls)
+    const nearbyTypes = [...new Set(cuisines.flatMap(c => CUISINE_TO_NEARBY_TYPES[c] || ["restaurant"]))].slice(0, 10);
+    const subQList = [];
+    for (const c of cuisines) {
+      const subs = CUISINE_SUBQUERIES[c] || [c, `${c} 餐廳`, `${c} 人氣 推薦`];
+      for (const s of subs) subQList.push([placeName, s].filter(Boolean).join(" "));
+    }
+    const allSubQs = cryptoShuffle([...new Set(subQList)]);
+    const freshSubQs = allSubQs.filter(q => !usedSliceSet.has(q));
+    const subPool = freshSubQs.length ? freshSubQs : allSubQs;
+    const picked = subPool.slice(0, 2);
+    remainingSlices.push(...subPool.slice(2));
+    picked.forEach((q, idx) => {
+      newlyUsedSlices.push(q);
+      wave1Tasks.push(() => callPlacesTextSearch(apiKey, fields, {
+        textQuery: q, lat, lng, radius, openNow, priceLevels, pageSize: 20,
+        rankPreference: idx % 2 === 0 ? "DISTANCE" : "RELEVANCE"
+      }));
+    });
+    if (!isRefetch) {
+      wave1Tasks.push(() => callPlacesNearbySearch(apiKey, fields, {
+        lat, lng, radius, includedTypes: nearbyTypes, rankPreference: "DISTANCE"
+      }));
+    } else if (freshSubQs.length < 2) {
+      const pt = buildRotatedSubCenters(lat, lng, radius, 1)[0];
+      wave1Tasks.push(() => callPlacesNearbySearch(apiKey, fields, {
+        lat: pt.lat, lng: pt.lng, radius: pt.radius, includedTypes: nearbyTypes, rankPreference: "POPULARITY"
+      }));
+    }
   }
 
-  const mergedMap = new Map();
-  if (validCache) {
-    for (const p of validCache.places) mergedMap.set(p.id || `${p.name}|${p.address}`, p);
-  }
-
+  const mergedById = new Map();
+  const mergedByFp = new Map();
+  const nextPageQueue = [];
   let firstError = null;
-  let anySuccess = Boolean(validCache);
+  let sawQuotaError = false;
+  let anySuccess = false;
 
-  if (tasks.length) {
-    const settled = await Promise.allSettled(tasks.map(fn => fn()));
+  const absorbBatch = settled => {
     for (const r of settled) {
       if (r.status === "fulfilled") {
         anySuccess = true;
-        for (const raw of r.value) {
+        const val = r.value;
+        if (val.nextPageToken && val.meta) {
+          nextPageQueue.push({ token: val.nextPageToken, meta: val.meta });
+        }
+        for (const raw of val.places || []) {
           const mapped = mapRawPlace(raw, includePhotos);
           if (!mapped.name) continue;
-          // Nearby Search doesn't accept openNow in request body, so enforce openNow cleanly here when requested
           if (openNow && mapped.openNow === false) continue;
-          const k = mapped.id || `${mapped.name}|${mapped.address}`;
-          const prev = mergedMap.get(k);
-          if (!prev || (!prev.photoName && mapped.photoName)) {
-            mergedMap.set(k, mapped);
+          const uid = mapped.id || placeFingerprint(mapped);
+          const fp = placeFingerprint(mapped);
+          const existingKey = mergedById.has(uid) ? uid : mergedByFp.get(fp);
+          if (existingKey) {
+            const prev = mergedById.get(existingKey);
+            if (prev && !prev.photoName && mapped.photoName) mergedById.set(existingKey, mapped);
+          } else {
+            mergedById.set(uid, mapped);
+            mergedByFp.set(fp, uid);
           }
         }
-      } else if (!firstError) {
-        firstError = r.reason;
+      } else {
+        if (r.reason && r.reason.status === 429) sawQuotaError = true;
+        if (!firstError) firstError = r.reason;
       }
     }
-  }
+  };
+
+  absorbBatch(await Promise.allSettled(wave1Tasks.map(fn => fn())));
+
+  const fbKey = `${lat.toFixed(2)}|${lng.toFixed(2)}|${Math.round(radius / 250) * 250}|${cuisines.slice().sort().join(",") || "ALL"}|${openNow ? "1" : "0"}`;
+  const now = Date.now();
 
   if (!anySuccess && firstError) {
+    // Graceful safety net ONLY when HTTP 429 quota hits and we already have fresh places from earlier today
+    const fb = FALLBACK_POOLS.get(fbKey);
+    if (sawQuotaError && fb && (now - fb.at < FALLBACK_POOL_TTL) && fb.places.length) {
+      return sendJson(res, 200, {
+        places: cryptoShuffle(fb.places),
+        poolSize: fb.places.length,
+        strictCount: fb.places.length,
+        strictUnseen: fb.places.length,
+        wave2Used: false,
+        usedSlices: newlyUsedSlices,
+        searchSeed,
+        fromCache: false,
+        quotaFallback: true
+      });
+    }
     const status = firstError.status || 502;
     return sendJson(res, status, { error: firstError.message || "Google Places API 暫時無法連線。", code: status });
   }
 
-  const places = [...mergedMap.values()];
-  const nextRotateIdx = validCache
-    ? validCache.rotateIdx + (tasks.length ? 1 : 0)
-    : (cuisines.length === 0 ? 2 : 1);
+  const countStrictUnseen = () => {
+    let strictTotal = 0;
+    let strictUnseen = 0;
+    for (const p of mergedById.values()) {
+      const d = (p.lat != null && p.lng != null) ? distMeters(lat, lng, p.lat, p.lng) : null;
+      if (d == null || d <= radius) {
+        strictTotal++;
+        const uid = p.id || placeFingerprint(p);
+        if (!excludeSet.has(uid) && !excludeSet.has(placeFingerprint(p))) strictUnseen++;
+      }
+    }
+    return { strictTotal, strictUnseen };
+  };
 
-  if (PLACES_POOL_CACHE.size >= 80) PLACES_POOL_CACHE.clear();
-  PLACES_POOL_CACHE.set(poolKey, { at: now, places, rotateIdx: nextRotateIdx });
+  // Wave 2 (quota-conscious: max 1 extra call ONLY when unseen strict pool is genuinely tiny < 14 and no 429 occurred)
+  let wave2Used = false;
+  const w1Counts = countStrictUnseen();
+  if (!sawQuotaError && w1Counts.strictUnseen < 14) {
+    let wave2Fn = null;
+    if (nextPageQueue.length) {
+      const pg = nextPageQueue[0];
+      wave2Fn = () => callPlacesTextSearch(apiKey, fields, { ...pg.meta, pageToken: pg.token });
+    } else if (remainingSlices.length) {
+      const extra = remainingSlices[0];
+      newlyUsedSlices.push(extra);
+      const q = cuisines.length === 0 ? [placeName, extra].filter(Boolean).join(" ") : extra;
+      wave2Fn = () => callPlacesTextSearch(apiKey, fields, {
+        textQuery: q, lat, lng, radius, openNow, priceLevels, pageSize: 20, rankPreference: "DISTANCE"
+      });
+    }
+    if (wave2Fn) {
+      wave2Used = true;
+      absorbBatch(await Promise.allSettled([wave2Fn()]));
+    }
+  }
+
+  const finalCounts = countStrictUnseen();
+  const places = cryptoShuffle([...mergedById.values()]);
+
+  // Update 429 safety-net pool (merges newly discovered places; never served while live quota is available)
+  if (places.length) {
+    const prevFb = FALLBACK_POOLS.get(fbKey);
+    const fbMap = new Map();
+    if (prevFb && now - prevFb.at < FALLBACK_POOL_TTL) {
+      for (const p of prevFb.places) fbMap.set(p.id || placeFingerprint(p), p);
+    }
+    for (const p of places) fbMap.set(p.id || placeFingerprint(p), p);
+    if (FALLBACK_POOLS.size >= 60) FALLBACK_POOLS.clear();
+    FALLBACK_POOLS.set(fbKey, { at: now, places: [...fbMap.values()].slice(0, 220) });
+  }
 
   return sendJson(res, 200, {
     places,
     poolSize: places.length,
-    fromCache: Boolean(validCache)
+    strictCount: finalCounts.strictTotal,
+    strictUnseen: finalCounts.strictUnseen,
+    wave2Used,
+    usedSlices: newlyUsedSlices,
+    searchSeed,
+    fromCache: false
   });
 }
 
@@ -714,7 +897,8 @@ const server = http.createServer((req, res) => {
   if (pathname === "/api/status" && req.method === "GET") {
     return sendJson(res, 200, {
       placesEnabled: Boolean((process.env.GOOGLE_MAPS_API_KEY || "").trim()),
-      socialIndexEnabled: true
+      socialIndexEnabled: true,
+      version: "20261224c"
     });
   }
   if (pathname === "/api/places/search" && req.method === "POST") {
@@ -749,7 +933,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, {
       "Content-Type": entry.type,
       "X-Content-Type-Options": "nosniff",
-      "Cache-Control": "no-cache"
+      "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+      "Pragma": "no-cache",
+      "Expires": "0"
     });
     if (req.method === "HEAD") return res.end();
     res.end(data);
