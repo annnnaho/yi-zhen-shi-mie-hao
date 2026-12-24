@@ -403,6 +403,126 @@ async function handleSocialSearch(req, res) {
   return sendJson(res, 200, payload);
 }
 
+// Short-lived candidate pool cache (3 min TTL, max 80 entries) — stores deduplicated pool only, never locks pick order
+const PLACES_POOL_CACHE = new Map();
+const PLACES_POOL_TTL = 3 * 60 * 1000;
+
+const HK_CUISINE_SLICES = [
+  "茶餐廳 冰室",
+  "日本菜 拉麵 壽司",
+  "粉麵 米線 雲吞麵",
+  "西餐 咖啡店 Cafe",
+  "中菜 粵菜 點心",
+  "韓國菜 泰國菜 越南菜",
+  "燒味 煲仔飯 小菜",
+  "甜品 糖水 麵包店"
+];
+
+const CUISINE_TO_NEARBY_TYPES = {
+  "茶餐廳": ["chinese_restaurant", "cafe", "restaurant"],
+  "日本菜": ["japanese_restaurant", "ramen_restaurant", "sushi_restaurant"],
+  "韓國菜": ["korean_restaurant"],
+  "泰國菜": ["thai_restaurant"],
+  "西餐": ["italian_restaurant", "french_restaurant", "american_restaurant", "steak_house", "cafe"],
+  "中菜": ["chinese_restaurant"],
+  "粉麵": ["ramen_restaurant", "chinese_restaurant", "restaurant"],
+  "壽司": ["sushi_restaurant", "japanese_restaurant"],
+  "燒肉": ["barbecue_restaurant", "japanese_restaurant", "korean_restaurant"],
+  "火鍋": ["chinese_restaurant", "restaurant"],
+  "甜品": ["dessert_shop", "bakery", "ice_cream_shop", "cafe"],
+  "咖啡": ["cafe", "coffee_shop", "bakery"]
+};
+
+const DEFAULT_NEARBY_TYPES = [
+  "restaurant", "chinese_restaurant", "japanese_restaurant", "korean_restaurant",
+  "thai_restaurant", "italian_restaurant", "cafe", "ramen_restaurant",
+  "sushi_restaurant", "fast_food_restaurant"
+];
+
+function mapRawPlace(p, includePhotos) {
+  return {
+    id: p.id || "",
+    name: (p.displayName && p.displayName.text) || "",
+    category: (p.primaryTypeDisplayName && p.primaryTypeDisplayName.text) || "餐廳",
+    address: p.formattedAddress || "",
+    phone: p.nationalPhoneNumber || "",
+    rating: typeof p.rating === "number" ? p.rating : null,
+    reviews: typeof p.userRatingCount === "number" ? p.userRatingCount : 0,
+    priceLevel: p.priceLevel || "",
+    openNow: p.currentOpeningHours ? p.currentOpeningHours.openNow : null,
+    weekdayDescriptions: (p.currentOpeningHours && p.currentOpeningHours.weekdayDescriptions) || [],
+    lat: p.location ? p.location.latitude : null,
+    lng: p.location ? p.location.longitude : null,
+    googleMapsUri: p.googleMapsUri || "",
+    photoName: includePhotos && p.photos && p.photos[0] && PHOTO_NAME_RE.test(p.photos[0].name || "")
+      ? p.photos[0].name : ""
+  };
+}
+
+async function callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize = 20 }) {
+  const payload = {
+    textQuery,
+    languageCode: "zh-HK",
+    regionCode: "HK",
+    pageSize,
+    locationBias: {
+      circle: { center: { latitude: lat, longitude: lng }, radius }
+    }
+  };
+  if (openNow) payload.openNow = true;
+  if (priceLevels && priceLevels.length) payload.priceLevels = priceLevels;
+
+  const resp = await fetch("https://places.googleapis.com/v1/places:searchText", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": apiKey,
+      "X-Goog-FieldMask": fields.join(","),
+      "X-Goog-Maps-Solution-ID": "gmp_git_agentskills_v1"
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(9000)
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error((data && data.error && data.error.message) || `Places API error (${resp.status})`);
+    err.status = resp.status;
+    throw err;
+  }
+  return data.places || [];
+}
+
+async function callPlacesNearbySearch(apiKey, fields, { lat, lng, radius, includedTypes, rankPreference = "DISTANCE" }) {
+  const payload = {
+    includedTypes,
+    maxResultCount: 20,
+    rankPreference,
+    languageCode: "zh-HK",
+    regionCode: "HK",
+    locationRestriction: {
+      circle: { center: { latitude: lat, longitude: lng }, radius }
+    }
+  };
+  const resp = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Goog-Api-Key": apiKey,
+      "X-Goog-FieldMask": fields.join(","),
+      "X-Goog-Maps-Solution-ID": "gmp_git_agentskills_v1"
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(9000)
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error((data && data.error && data.error.message) || `Places Nearby error (${resp.status})`);
+    err.status = resp.status;
+    throw err;
+  }
+  return data.places || [];
+}
+
 async function handlePlacesSearch(req, res) {
   const apiKey = (process.env.GOOGLE_MAPS_API_KEY || "").trim();
   if (!apiKey) {
@@ -425,9 +545,14 @@ async function handlePlacesSearch(req, res) {
     return sendJson(res, 400, { error: "座標格式無效。" });
   }
   const radius = Math.min(Math.max(Number(body.radiusMeters) || 1000, 100), 50000);
-  const pageSize = Math.min(Math.max(parseInt(body.maxResultCount, 10) || 15, 1), 20);
   const openNow = Boolean(body.openNow);
   const includePhotos = Boolean(body.includePhotos);
+  const placeName = typeof body.placeName === "string" ? body.placeName.trim().slice(0, 60) : "";
+  const cuisines = Array.isArray(body.cuisines)
+    ? body.cuisines.filter(c => typeof c === "string" && c.trim() && c.trim() !== "乜都得").map(c => c.trim()).slice(0, 6)
+    : [];
+  const priceLevels = Array.isArray(body.priceLevels)
+    ? body.priceLevels.filter(p => VALID_PRICE_LEVELS.has(p)) : [];
 
   const fields = [
     "places.id",
@@ -445,61 +570,98 @@ async function handlePlacesSearch(req, res) {
   ];
   if (includePhotos) fields.push("places.photos");
 
-  const payload = {
-    textQuery,
-    languageCode: "zh-HK",
-    regionCode: "HK",
-    pageSize,
-    locationBias: {
-      circle: {
-        center: { latitude: lat, longitude: lng },
-        radius
+  const poolKey = [
+    lat.toFixed(3), lng.toFixed(3), Math.round(radius / 100) * 100,
+    cuisines.slice().sort().join(",") || "ALL",
+    openNow ? "open" : "any",
+    includePhotos ? "img" : "noimg"
+  ].join("|");
+
+  const now = Date.now();
+  const cached = PLACES_POOL_CACHE.get(poolKey);
+  const validCache = cached && (now - cached.at < PLACES_POOL_TTL) ? cached : null;
+  const rotateIdx = validCache ? validCache.rotateIdx : 0;
+
+  // Build parallel queries to maximize candidate pool diversity inside the user's walking radius
+  const tasks = [];
+  if (!validCache) {
+    // Initial fetch for this area+filter: Nearby (strict radius, distance-ranked) + primary TextSearch + diverse cuisine slices
+    const nearbyTypes = cuisines.length
+      ? [...new Set(cuisines.flatMap(c => CUISINE_TO_NEARBY_TYPES[c] || ["restaurant"]))].slice(0, 10)
+      : DEFAULT_NEARBY_TYPES;
+
+    tasks.push(() => callPlacesNearbySearch(apiKey, fields, { lat, lng, radius, includedTypes: nearbyTypes, rankPreference: "DISTANCE" }));
+
+    if (cuisines.length === 0) {
+      // "乜都得": primary query + 2 diverse rotating HK cuisine queries for broad variety
+      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
+      const s1 = HK_CUISINE_SLICES[rotateIdx % HK_CUISINE_SLICES.length];
+      const s2 = HK_CUISINE_SLICES[(rotateIdx + 1) % HK_CUISINE_SLICES.length];
+      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, s1].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
+      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, s2].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
+    } else if (cuisines.length === 1) {
+      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery, lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
+      tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, cuisines[0], "人氣 推薦"].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
+    } else {
+      // Multiple selected cuisines: query each cuisine separately (up to 4) so every chosen cuisine is represented
+      for (const c of cuisines.slice(0, 4)) {
+        tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, c].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
       }
     }
-  };
-  if (openNow) payload.openNow = true;
-  if (Array.isArray(body.priceLevels)) {
-    const valid = body.priceLevels.filter(p => VALID_PRICE_LEVELS.has(p));
-    if (valid.length) payload.priceLevels = valid;
+  } else if (cuisines.length === 0 && validCache.rotateIdx < HK_CUISINE_SLICES.length) {
+    // On repeat search within TTL for "乜都得", fetch 1 fresh rotating cuisine slice and merge into pool to keep expanding variety!
+    const nextSlice = HK_CUISINE_SLICES[validCache.rotateIdx % HK_CUISINE_SLICES.length];
+    tasks.push(() => callPlacesTextSearch(apiKey, fields, { textQuery: [placeName, nextSlice].filter(Boolean).join(" "), lat, lng, radius, openNow, priceLevels, pageSize: 20 }));
   }
 
-  try {
-    const resp = await fetch("https://places.googleapis.com/v1/places:searchText", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": apiKey,
-        "X-Goog-FieldMask": fields.join(","),
-        "X-Goog-Maps-Solution-ID": "gmp_git_agentskills_v1"
-      },
-      body: JSON.stringify(payload)
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = (data && data.error && data.error.message) || `Places API error (${resp.status})`;
-      return sendJson(res, resp.status, { error: msg, code: resp.status });
-    }
-    const places = (data.places || []).map(p => ({
-      id: p.id || "",
-      name: (p.displayName && p.displayName.text) || "",
-      category: (p.primaryTypeDisplayName && p.primaryTypeDisplayName.text) || "餐廳",
-      address: p.formattedAddress || "",
-      phone: p.nationalPhoneNumber || "",
-      rating: typeof p.rating === "number" ? p.rating : null,
-      reviews: typeof p.userRatingCount === "number" ? p.userRatingCount : 0,
-      priceLevel: p.priceLevel || "",
-      openNow: p.currentOpeningHours ? p.currentOpeningHours.openNow : null,
-      weekdayDescriptions: (p.currentOpeningHours && p.currentOpeningHours.weekdayDescriptions) || [],
-      lat: p.location ? p.location.latitude : null,
-      lng: p.location ? p.location.longitude : null,
-      googleMapsUri: p.googleMapsUri || "",
-      photoName: includePhotos && p.photos && p.photos[0] && PHOTO_NAME_RE.test(p.photos[0].name || "")
-        ? p.photos[0].name : ""
-    })).filter(p => p.name);
-    return sendJson(res, 200, { places });
-  } catch {
-    return sendJson(res, 502, { error: "暫時未能連線至 Google Places API，請稍後再試。" });
+  const mergedMap = new Map();
+  if (validCache) {
+    for (const p of validCache.places) mergedMap.set(p.id || `${p.name}|${p.address}`, p);
   }
+
+  let firstError = null;
+  let anySuccess = Boolean(validCache);
+
+  if (tasks.length) {
+    const settled = await Promise.allSettled(tasks.map(fn => fn()));
+    for (const r of settled) {
+      if (r.status === "fulfilled") {
+        anySuccess = true;
+        for (const raw of r.value) {
+          const mapped = mapRawPlace(raw, includePhotos);
+          if (!mapped.name) continue;
+          // Nearby Search doesn't accept openNow in request body, so enforce openNow cleanly here when requested
+          if (openNow && mapped.openNow === false) continue;
+          const k = mapped.id || `${mapped.name}|${mapped.address}`;
+          const prev = mergedMap.get(k);
+          if (!prev || (!prev.photoName && mapped.photoName)) {
+            mergedMap.set(k, mapped);
+          }
+        }
+      } else if (!firstError) {
+        firstError = r.reason;
+      }
+    }
+  }
+
+  if (!anySuccess && firstError) {
+    const status = firstError.status || 502;
+    return sendJson(res, status, { error: firstError.message || "Google Places API 暫時無法連線。", code: status });
+  }
+
+  const places = [...mergedMap.values()];
+  const nextRotateIdx = validCache
+    ? validCache.rotateIdx + (tasks.length ? 1 : 0)
+    : (cuisines.length === 0 ? 2 : 1);
+
+  if (PLACES_POOL_CACHE.size >= 80) PLACES_POOL_CACHE.clear();
+  PLACES_POOL_CACHE.set(poolKey, { at: now, places, rotateIdx: nextRotateIdx });
+
+  return sendJson(res, 200, {
+    places,
+    poolSize: places.length,
+    fromCache: Boolean(validCache)
+  });
 }
 
 async function handlePlacePhoto(req, res, searchParams) {
