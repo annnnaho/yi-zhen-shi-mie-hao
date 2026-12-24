@@ -33,55 +33,91 @@ const PUBLIC_FILES = new Map([
   ["/config.js", { file: "config.js", type: "application/javascript; charset=utf-8" }]
 ]);
 
-// Short-lived in-memory cache for social search responses (10 min TTL, max 200 entries)
+// In-memory TTL cache for social search (30 min TTL, max 400 entries) to conserve free daily quota
 const SOCIAL_CACHE = new Map();
-const SOCIAL_CACHE_TTL = 10 * 60 * 1000;
+const SOCIAL_CACHE_TTL = 30 * 60 * 1000;
 
 const POSITIVE_CUES = [
-  "好食", "超好食", "好好食", "必試", "必食", "推薦", "推介", "大推",
-  "高質", "抵食", "回頭", "再訪", "好味", "超正", "好正", "冇伏", "值得"
+  "好食", "超好食", "好好食", "好好味", "好味", "好吃", "必試", "必食", "推薦", "推介",
+  "大推", "力推", "高質", "抵食", "回頭", "再訪", "超正", "好正", "冇伏", "值得",
+  "最鍾意", "人氣", "好飲", "唔錯", "驚喜", "滿意", "性價比高", "閉眼衝"
 ];
 const NEGATIVE_CUES = [
-  "中伏", "好伏", "伏爆", "大伏", "伏店", "唔推薦", "不推薦", "難食",
-  "唔好食", "踩雷", "避雷", "雷店", "黑店", "唔值", "好失望", "永不錄用"
+  "中伏", "好伏", "伏爆", "大伏", "伏店", "伏到", "唔推薦", "不推薦", "難食",
+  "唔好食", "踩雷", "避雷", "雷店", "黑店", "唔值", "好失望", "永不錄用",
+  "唔會再幫襯", "唔會再食", "極伏", "超級伏"
 ];
+
+const HK_PLACE_WORDS = new Set([
+  "香港", "九龍", "港島", "新界", "旺角", "尖沙咀", "銅鑼灣", "中環", "灣仔", "佐敦",
+  "觀塘", "沙田", "荃灣", "元朗", "屯門", "太古", "北角", "將軍澳", "九龍灣", "深水埗",
+  "紅磡", "大埔", "上環", "太子", "油麻地", "金鐘", "天后", "鰂魚涌", "西灣河", "筲箕灣",
+  "柴灣", "西營盤", "堅尼地城", "香港仔", "黃竹坑", "大圍", "馬鞍山", "粉嶺", "上水", "天水圍",
+  "葵芳", "青衣", "東涌", "啟德", "土瓜灣", "新蒲崗", "黃大仙", "鑽石山", "長沙灣", "荔枝角", "美孚"
+]);
 
 function classifyHkSentiment(text) {
   const s = String(text || "");
-  if (!s.trim()) return { tag: "neutral", label: "💬 食評討論" };
+  if (!s.trim()) return null;
   let pos = 0, neg = 0;
   for (const w of POSITIVE_CUES) if (s.includes(w)) pos++;
   for (const w of NEGATIVE_CUES) if (s.includes(w)) neg++;
-  // Guard against "冇伏" counting as negative
+  // Prevent "冇伏" from counting negatively
   if (s.includes("冇伏") && neg > 0 && !s.includes("中伏")) neg = Math.max(0, neg - 1);
   if (neg > 0 && neg >= pos) return { tag: "avoid", label: "⚠️ 伏（唔推薦）" };
   if (pos > 0 && neg === 0) return { tag: "recommended", label: "👍 推薦" };
-  return { tag: "neutral", label: "💬 食評討論" };
+  if (pos > 0 && neg > 0) return { tag: "mixed", label: "⚖️ 評價參半" };
+  return null; // Only tag when real content actually supports a judgment
 }
 
-function cleanRestaurantName(name) {
-  return String(name || "")
-    .replace(/\s*[\(（][^)）]{1,24}[\)）]\s*$/g, "")
-    .trim() || String(name || "").trim();
+function extractCoreName(name) {
+  let s = String(name || "")
+    .replace(/[\(（][^)）]{1,30}[\)）]/g, " ")
+    .replace(/\s+(?:尖沙咀|旺角|銅鑼灣|中環|灣仔|佐敦|觀塘|沙田|荃灣|元朗|屯門|太古|北角|將軍澳|九龍灣|深水埗|紅磡|大埔|上環|香港)(?:分店|旗艦店|店)?(?:\s+|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) s = String(name || "").trim();
+  // If name has a CJK brand followed by long English translation, prefer the CJK brand for HK IG/Threads search
+  const cjkPrefix = s.match(/^([\u4e00-\u9fff][\u4e00-\u9fff0-9·．・&\s]{1,18}?)(?:\s+[A-Za-z]{3,}|[·．・]\s*(?:尖沙咀|旺角|銅鑼灣|灣仔|中環|香港))/);
+  if (cjkPrefix && cjkPrefix[1].trim().length >= 2) {
+    return cjkPrefix[1].trim();
+  }
+  return s;
 }
 
-function buildSocialLinks(name, area) {
-  const cleanName = cleanRestaurantName(name);
-  const fullQuery = [cleanName, area].filter(Boolean).join(" ").trim();
-  const enc = encodeURIComponent;
-  return {
-    cleanName,
-    query: fullQuery,
-    threads: {
-      searchUrl: `https://www.threads.net/search?q=${enc(fullQuery + " 食評")}`,
-      warnUrl: `https://www.threads.net/search?q=${enc(cleanName + " 伏")}`,
-      publicIndexUrl: `https://www.google.com/search?q=${enc(`(site:threads.net OR site:threads.com) "${cleanName}" ${area || ""}`.trim())}`
-    },
-    instagram: {
-      searchUrl: `https://www.instagram.com/explore/search/keyword/?q=${enc(fullQuery)}`,
-      postsReelsIndexUrl: `https://www.google.com/search?q=${enc(`(site:instagram.com/p OR site:instagram.com/reel) "${cleanName}" ${area || ""}`.trim())}`
-    }
-  };
+function normalizeMatchText(str) {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/[\s·．・\-_'"‘’“”()（）【】\[\]!?！？.,，。:：/\\|]+/g, "");
+}
+
+function matchesRestaurant(coreName, fullName, area, title, snippet, url) {
+  const rawCombined = `${title} ${snippet} ${decodeURIComponentSafe(url)}`;
+  const hay = normalizeMatchText(rawCombined);
+  if (!hay || /^instagram$|^logininstagram$/.test(hay)) return false;
+
+  // If the restaurant brand is pure ASCII (e.g., "Zinger"), require Hong Kong / district context to avoid overseas false matches
+  const isPureAscii = !/[\u4e00-\u9fff]/.test(coreName);
+  if (isPureAscii) {
+    const normArea = normalizeMatchText(area);
+    const hasHkContext =
+      /香港|hongkong|hk|九龍|kowloon|港島|新界|causewaybay|wanchai|tsimshatsui|mongkok|central|jordan|shatin/.test(hay) ||
+      (normArea.length >= 2 && hay.includes(normArea));
+    if (!hasHkContext) return false;
+  }
+
+  const normCore = normalizeMatchText(coreName);
+  const normFull = normalizeMatchText(fullName);
+  if (normCore.length >= 2 && !HK_PLACE_WORDS.has(coreName) && hay.includes(normCore)) return true;
+  if (normFull.length >= 2 && !HK_PLACE_WORDS.has(fullName) && hay.includes(normFull)) return true;
+  // Allow matching distinct CJK brand segments (>= 2 chars), strictly excluding HK district names
+  const cjkParts = (coreName.match(/[\u4e00-\u9fff]{2,}/g) || []).filter(seg => !HK_PLACE_WORDS.has(seg));
+  if (cjkParts.some(seg => hay.includes(normalizeMatchText(seg)))) return true;
+  return false;
+}
+
+function decodeURIComponentSafe(s) {
+  try { return decodeURIComponent(s); } catch { return String(s || ""); }
 }
 
 function parsePlatformItem(rawUrl, title, snippet) {
@@ -89,25 +125,47 @@ function parsePlatformItem(rawUrl, title, snippet) {
   try { u = new URL(rawUrl); } catch { return null; }
   const host = u.hostname.replace(/^www\./, "").toLowerCase();
   const p = u.pathname;
-  let platform = "", kind = "", handle = "";
+  let platform = "", kind = "", handle = "", dedupeId = "";
+
   if (host === "threads.net" || host === "threads.com") {
     const m = p.match(/^\/(@[A-Za-z0-9_.]+)\/post\/([A-Za-z0-9_-]+)/);
     if (!m) return null;
     platform = "threads";
     kind = "貼文";
     handle = m[1];
+    dedupeId = `threads:${m[2]}`;
   } else if (host === "instagram.com") {
-    const m = p.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)/);
+    const m = p.match(/^\/(?:([A-Za-z0-9_.]+)\/)?(p|reel)\/([A-Za-z0-9_-]+)/);
     if (!m) return null;
     platform = "instagram";
-    kind = m[1] === "reel" ? "Reel" : "Post";
+    kind = m[2] === "reel" ? "Reel" : "Post";
+    if (m[1] && m[1] !== "p" && m[1] !== "reel") handle = "@" + m[1];
+    dedupeId = `ig:${m[2]}:${m[3]}`;
   } else {
     return null;
   }
-  const cleanTitle = String(title || "").replace(/\s+/g, " ").trim().slice(0, 120);
-  const cleanSnippet = String(snippet || "").replace(/\s+/g, " ").trim().slice(0, 200);
-  const sentiment = classifyHkSentiment(cleanTitle + " " + cleanSnippet);
+
+  const cleanTitle = String(title || "")
+    .replace(/\uFFFC/g, "")
+    .replace(/\s*[-–|•]\s*(?:Instagram|Threads).*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 110);
+  const cleanSnippet = String(snippet || "")
+    .replace(/\uFFFC/g, "")
+    .replace(/\[Log In\]\([^)]*\)/gi, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 220);
+
+  // Skip login-wall stubs with no meaningful preview content
+  if ((!cleanTitle || /^instagram$/i.test(cleanTitle)) && (!cleanSnippet || cleanSnippet.length < 10)) {
+    return null;
+  }
+
+  const sentiment = classifyHkSentiment(`${cleanTitle} ${cleanSnippet}`);
   return {
+    dedupeId,
     platform,
     kind,
     handle,
@@ -118,54 +176,111 @@ function parsePlatformItem(rawUrl, title, snippet) {
   };
 }
 
-function getSocialIndexProvider() {
-  if ((process.env.BRAVE_SEARCH_API_KEY || "").trim()) return "brave";
-  if ((process.env.GOOGLE_CSE_API_KEY || "").trim() && (process.env.GOOGLE_CSE_CX || "").trim()) return "google_cse";
-  return "";
+// Primary free keyless public search index: Firecrawl Keyless /v2/search (official daily free per-IP quota)
+async function searchViaFirecrawl(query, limit = 10) {
+  const headers = { "Content-Type": "application/json" };
+  const key = (process.env.FIRECRAWL_API_KEY || "").trim();
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const resp = await fetch("https://api.firecrawl.dev/v2/search", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ query, limit, country: "HK", lang: "zh-hk" }),
+    signal: AbortSignal.timeout(9000)
+  });
+  if (!resp.ok) {
+    const err = new Error(`Firecrawl HTTP ${resp.status}`);
+    err.status = resp.status;
+    throw err;
+  }
+  const data = await resp.json();
+  const web = (data && data.data && data.data.web) || [];
+  return web.map(r => ({
+    url: r.url || "",
+    title: r.title || "",
+    snippet: r.description || ""
+  }));
 }
 
-async function queryOfficialSearchIndex(provider, query) {
-  if (provider === "brave") {
-    const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=8&country=HK&search_lang=zh-hant`;
-    const resp = await fetch(url, {
-      headers: {
-        "Accept": "application/json",
-        "X-Subscription-Token": process.env.BRAVE_SEARCH_API_KEY.trim()
-      },
-      signal: AbortSignal.timeout(7000)
+// Secondary free keyless fallback: Exa Free MCP (official hosted keyless web_search_exa)
+async function searchViaExaMcp(query, numResults = 8) {
+  const endpoint = "https://mcp.exa.ai/mcp";
+  const init = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "hohungry", version: "1.0" } }
+    }),
+    signal: AbortSignal.timeout(7000)
+  });
+  if (!init.ok) throw new Error(`Exa init HTTP ${init.status}`);
+  const sid = init.headers.get("mcp-session-id");
+  await init.text();
+  const headers = { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" };
+  if (sid) headers["mcp-session-id"] = sid;
+  const call = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 2, method: "tools/call",
+      params: { name: "web_search_exa", arguments: { query, numResults } }
+    }),
+    signal: AbortSignal.timeout(9000)
+  });
+  if (!call.ok) throw new Error(`Exa search HTTP ${call.status}`);
+  const rawText = await call.text();
+  // Extract text payload from SSE or JSON response
+  let textBlob = "";
+  for (const line of rawText.split("\n")) {
+    const trimmed = line.startsWith("data:") ? line.slice(5).trim() : line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(trimmed);
+      const parts = obj && obj.result && obj.result.content;
+      if (Array.isArray(parts)) {
+        textBlob += parts.map(c => c.text || "").join("\n");
+      }
+    } catch {}
+  }
+  if (!textBlob) return [];
+  // Parse Exa's "Title: ...\nURL: ...\n...\nText/Highlights: ..." blocks
+  const blocks = textBlob.split(/\n(?=Title:\s)/);
+  const out = [];
+  for (const blk of blocks) {
+    const titleM = blk.match(/^Title:\s*(.+)/m);
+    const urlM = blk.match(/^URL:\s*(https?:\/\/\S+)/m);
+    if (!urlM) continue;
+    const snipM = blk.match(/(?:Highlights|Text):\s*([\s\S]+)/);
+    out.push({
+      url: urlM[1].trim(),
+      title: titleM ? titleM[1].trim() : "",
+      snippet: snipM ? snipM[1].replace(/\s+/g, " ").trim().slice(0, 220) : ""
     });
-    if (!resp.ok) throw new Error(`Search index HTTP ${resp.status}`);
-    const data = await resp.json();
-    return ((data.web && data.web.results) || []).map(r => ({
-      url: r.url || "",
-      title: r.title || "",
-      snippet: r.description || ""
-    }));
   }
-  if (provider === "google_cse") {
-    const url = new URL("https://www.googleapis.com/customsearch/v1");
-    url.searchParams.set("key", process.env.GOOGLE_CSE_API_KEY.trim());
-    url.searchParams.set("cx", process.env.GOOGLE_CSE_CX.trim());
-    url.searchParams.set("q", query);
-    url.searchParams.set("num", "8");
-    url.searchParams.set("gl", "hk");
-    const resp = await fetch(url.toString(), { signal: AbortSignal.timeout(7000) });
-    if (!resp.ok) throw new Error(`Search index HTTP ${resp.status}`);
-    const data = await resp.json();
-    return (data.items || []).map(r => ({
-      url: r.link || "",
-      title: r.title || "",
-      snippet: r.snippet || ""
-    }));
-  }
-  return [];
+  return out;
+}
+
+// Optional keyed provider: Brave Search API (if BRAVE_SEARCH_API_KEY env var is set)
+async function searchViaBrave(query) {
+  const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=10&country=HK&search_lang=zh-hant`;
+  const resp = await fetch(url, {
+    headers: { "Accept": "application/json", "X-Subscription-Token": process.env.BRAVE_SEARCH_API_KEY.trim() },
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!resp.ok) throw new Error(`Brave HTTP ${resp.status}`);
+  const data = await resp.json();
+  return ((data.web && data.web.results) || []).map(r => ({
+    url: r.url || "",
+    title: r.title || "",
+    snippet: r.description || ""
+  }));
 }
 
 function summarizeSentiment(items) {
-  const rec = items.filter(i => i.sentiment.tag === "recommended").length;
-  const avoid = items.filter(i => i.sentiment.tag === "avoid").length;
-  if (avoid > 0 && avoid >= rec) return { tag: "avoid", label: "⚠️ 有中伏／唔推薦提醒" };
-  if (rec > 0 && avoid === 0) return { tag: "recommended", label: "👍 公開食評偏推薦" };
+  const rec = items.filter(i => i.sentiment && i.sentiment.tag === "recommended").length;
+  const avoid = items.filter(i => i.sentiment && i.sentiment.tag === "avoid").length;
+  if (avoid > 0 && avoid >= rec) return { tag: "avoid", label: "⚠️ 有伏／唔推薦提醒" };
+  if (rec > 0 && avoid === 0) return { tag: "recommended", label: "👍 貼文偏推薦" };
   if (rec > 0 && avoid > 0) return { tag: "mixed", label: "⚖️ 評價好壞參半" };
   return null;
 }
@@ -218,96 +333,73 @@ async function handleSocialSearch(req, res) {
     return sendJson(res, 400, { error: "缺少餐廳名稱（1–120 字）。" });
   }
 
-  const cacheKey = `${name.toLowerCase()}|${area.toLowerCase()}`;
+  const coreName = extractCoreName(name);
+  const cacheKey = `${coreName.toLowerCase()}|${area.toLowerCase()}`;
   const cached = SOCIAL_CACHE.get(cacheKey);
   if (cached && Date.now() - cached.at < SOCIAL_CACHE_TTL) {
     return sendJson(res, 200, cached.payload);
   }
 
-  const built = buildSocialLinks(name, area);
-  const provider = getSocialIndexProvider();
+  const combinedQuery = `(site:threads.com OR site:threads.net OR site:instagram.com/p OR site:instagram.com/reel) "${coreName}" ${area || "香港"}`.trim();
 
-  let payload;
-  if (!provider) {
-    // Honest platform-restriction state: Threads & IG do not provide unauthenticated public search APIs
-    payload = {
-      query: built.query,
-      mode: "platform_restricted",
-      statusLabel: "需登入／平台未開公開搜尋 API",
-      summary: "Threads 同 Instagram 限制未登入自動抓取 Posts／Reels，為免假造貼文或「推薦／伏」標籤，未有顯示模擬結果；可直接撳下面按鈕睇真實貼文或透過公開索引搜尋。",
-      sentimentSummary: null,
-      threads: {
-        status: "login_required",
-        statusLabel: "Threads 需登入／未開公開搜尋",
-        items: [],
-        links: built.threads
-      },
-      instagram: {
-        status: "login_required",
-        statusLabel: "IG 需登入／未開公開搜尋",
-        items: [],
-        links: built.instagram
-      }
-    };
-  } else {
+  let rawResults = [];
+  let source = "";
+  const providers = [];
+  if ((process.env.BRAVE_SEARCH_API_KEY || "").trim()) {
+    providers.push(["brave", () => searchViaBrave(combinedQuery)]);
+  }
+  providers.push(["firecrawl_keyless", () => searchViaFirecrawl(combinedQuery, 10)]);
+  providers.push(["exa_free_mcp", () => searchViaExaMcp(`site:threads.com OR site:instagram.com "${coreName}" ${area || "香港"}`, 8)]);
+
+  for (const [providerName, fn] of providers) {
     try {
-      const thQuery = `(site:threads.net OR site:threads.com) "${built.cleanName}" ${area}`.trim();
-      const igQuery = `(site:instagram.com/p OR site:instagram.com/reel) "${built.cleanName}" ${area}`.trim();
-      const [rawTh, rawIg] = await Promise.all([
-        queryOfficialSearchIndex(provider, thQuery),
-        queryOfficialSearchIndex(provider, igQuery)
-      ]);
-      const nameToken = built.cleanName.toLowerCase();
-      const matchName = item => {
-        const hay = (item.title + " " + item.snippet).toLowerCase();
-        return hay.includes(nameToken) || nameToken.length <= 2;
-      };
-      const threadsItems = rawTh
-        .map(r => parsePlatformItem(r.url, r.title, r.snippet))
-        .filter(it => it && it.platform === "threads" && matchName(it))
-        .slice(0, 3);
-      const igItems = rawIg
-        .map(r => parsePlatformItem(r.url, r.title, r.snippet))
-        .filter(it => it && it.platform === "instagram" && matchName(it))
-        .slice(0, 3);
-      const allItems = [...threadsItems, ...igItems];
-      const total = allItems.length;
-      payload = {
-        query: built.query,
-        mode: total > 0 ? "found" : "not_found",
-        statusLabel: total > 0 ? `搵到 ${total} 篇公開貼文／Reels` : "暫時未搵到公開貼文／Reels",
-        summary: total > 0
-          ? `由公開搜尋索引搵到 ${threadsItems.length} 篇 Threads 貼文、${igItems.length} 篇 IG Posts／Reels（標籤僅按真實摘要關鍵字判讀，非主觀評分）。`
-          : `喺公開索引暫時搵唔到「${built.query}」嘅 Threads 貼文或 IG Posts／Reels，可以直接撳下面連結入平台搵最新食評。`,
-        sentimentSummary: summarizeSentiment(allItems),
-        threads: {
-          status: threadsItems.length ? "found" : "not_found",
-          statusLabel: threadsItems.length ? `搵到 ${threadsItems.length} 篇` : "暫未搵到公開貼文",
-          items: threadsItems,
-          links: built.threads
-        },
-        instagram: {
-          status: igItems.length ? "found" : "not_found",
-          statusLabel: igItems.length ? `搵到 ${igItems.length} 篇` : "暫未搵到公開 Posts／Reels",
-          items: igItems,
-          links: built.instagram
-        }
-      };
+      rawResults = await fn();
+      source = providerName;
+      break;
     } catch {
-      payload = {
-        query: built.query,
-        mode: "unavailable",
-        statusLabel: "公開搜尋暫時繁忙",
-        summary: "公開貼文搜尋暫時無法連線，已為你準備好 Threads／IG 直接搜尋連結。",
-        sentimentSummary: null,
-        threads: { status: "unavailable", statusLabel: "暫未能查詢", items: [], links: built.threads },
-        instagram: { status: "unavailable", statusLabel: "暫未能查詢", items: [], links: built.instagram }
-      };
+      // Fall through cleanly to next legitimate public index provider (never bypassing CAPTCHAs/logins)
     }
   }
 
-  if (SOCIAL_CACHE.size >= 200) SOCIAL_CACHE.clear();
-  SOCIAL_CACHE.set(cacheKey, { at: Date.now(), payload });
+  const seen = new Set();
+  const threadsItems = [];
+  const igItems = [];
+  for (const r of rawResults) {
+    const item = parsePlatformItem(r.url, r.title, r.snippet);
+    if (!item || seen.has(item.dedupeId)) continue;
+    if (!matchesRestaurant(coreName, name, area, item.title, item.snippet, item.url)) continue;
+    seen.add(item.dedupeId);
+    const clean = {
+      platform: item.platform,
+      kind: item.kind,
+      handle: item.handle,
+      title: item.title,
+      snippet: item.snippet,
+      url: item.url,
+      sentiment: item.sentiment
+    };
+    if (item.platform === "threads" && threadsItems.length < 2) threadsItems.push(clean);
+    else if (item.platform === "instagram" && igItems.length < 2) igItems.push(clean);
+  }
+
+  // Up to 4 real verified items (balanced between Threads and IG Posts/Reels)
+  const items = [...threadsItems, ...igItems];
+  const payload = {
+    query: [coreName, area].filter(Boolean).join(" "),
+    source: source || "unavailable",
+    found: items.length > 0,
+    count: items.length,
+    threadsCount: threadsItems.length,
+    instagramCount: igItems.length,
+    sentimentSummary: items.length > 0 ? summarizeSentiment(items) : null,
+    items
+  };
+
+  // Only cache when a provider actually responded cleanly
+  if (source) {
+    if (SOCIAL_CACHE.size >= 400) SOCIAL_CACHE.clear();
+    SOCIAL_CACHE.set(cacheKey, { at: Date.now(), payload });
+  }
   return sendJson(res, 200, payload);
 }
 
@@ -460,7 +552,7 @@ const server = http.createServer((req, res) => {
   if (pathname === "/api/status" && req.method === "GET") {
     return sendJson(res, 200, {
       placesEnabled: Boolean((process.env.GOOGLE_MAPS_API_KEY || "").trim()),
-      socialIndexEnabled: Boolean(getSocialIndexProvider())
+      socialIndexEnabled: true
     });
   }
   if (pathname === "/api/places/search" && req.method === "POST") {
